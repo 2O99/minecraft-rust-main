@@ -1,0 +1,22 @@
+[package]
+name = "mc-render"
+description = "Block registry, texture atlas and wgpu renderer for Minecraft 1.7.10"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mc-core.workspace = true
+mc-world.workspace = true
+mc-physics.workspace = true
+thiserror.workspace = true
+image = "0.25"
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = "0.20"
+glam = { version = "0.29", features = ["bytemuck"] }
+tracing.workspace = true
+raw-window-handle = "0.6"
+fontdue = "0.9"
+
+[dev-dependencies]
+naga = { version = "0.20", features = ["wgsl-in"] }

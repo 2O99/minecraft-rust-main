@@ -1,0 +1,19 @@
+[package]
+name = "mc-protocol"
+description = "Minecraft 1.7.10 network protocol — ports net.minecraft.network and PacketBuffer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mc-core.workspace = true
+mc-nbt.workspace = true
+thiserror.workspace = true
+uuid = "1"
+byteorder.workspace = true
+flate2.workspace = true
+tracing.workspace = true
+serde_json.workspace = true
+# CryptManager: RSA for the encryption response, SecureRandom for the key.
+num-bigint = "0.4"
+getrandom = "0.3"

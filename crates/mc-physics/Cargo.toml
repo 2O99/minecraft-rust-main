@@ -1,0 +1,11 @@
+[package]
+name = "mc-physics"
+description = "AABB collision and entity movement — ports net.minecraft.util.AxisAlignedBB and Entity.moveEntity"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mc-core.workspace = true
+thiserror.workspace = true
+smallvec.workspace = true

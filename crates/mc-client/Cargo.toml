@@ -1,0 +1,52 @@
+[package]
+name = "mc-client"
+description = "Client entry point and game loop scaffolding for the Minecraft 1.7.10 Rust port"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mc-core.workspace = true
+mc-nbt.workspace = true
+mc-item.workspace = true
+mc-protocol.workspace = true
+mc-physics.workspace = true
+mc-world.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+winit = "0.30"
+wgpu = "0.20"
+glam.workspace = true
+mc-render.workspace = true
+bytemuck = "1.25.2"
+pollster = "0.3"
+image = "0.25"
+serde_json.workspace = true
+flate2.workspace = true
+# FxHash for the chunk maps every block read goes through.
+rustc-hash = "1.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+# Sound output (audio.rs): cpal playback, Ogg/Vorbis decoding through symphonia.
+rodio = { version = "0.21", default-features = false, features = ["playback", "vorbis", "tracing"] }
+
+[target.'cfg(windows)'.dependencies]
+# ServerAddress's SRV lookup through the system resolver (dns.rs), HTTPS for
+# the account and session services (http.rs), DPAPI for saved tokens
+# (accounts.rs), the memory figures of CheatBreaker's Memory Usage mod, the
+# grabbed cursor LWJGL's look reads (mouse.rs), the clipboard
+# (clipboard.rs) and the ANSI code page Java's FileReader uses (charset.rs).
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_Dns",
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

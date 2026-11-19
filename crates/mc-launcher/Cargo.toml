@@ -1,0 +1,47 @@
+[package]
+name = "mc-launcher"
+description = "The CheatBreaker launcher: installs the native client and the game's files, signs in and starts the game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autobins = false
+build = "build.rs"
+
+[lib]
+path = "src/lib.rs"
+
+# The launcher people run.
+[[bin]]
+name = "cb-launcher"
+path = "src/main.rs"
+
+# Appends the client and CheatBreaker's resources to a built launcher.
+[[bin]]
+name = "cb-pack"
+path = "src/bin/cb-pack.rs"
+
+[dependencies]
+mc-client = { path = "../mc-client" }
+mc-protocol.workspace = true
+serde_json.workspace = true
+flate2.workspace = true
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+winit = "0.30"
+
+[target.'cfg(windows)'.dependencies]
+# Painting the window (GDI), the clipboard, opening links and folders
+# (ShellExecute), the user's language and the error box.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+# The executable's icon, made from CheatBreaker's logo.
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }

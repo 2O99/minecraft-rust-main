@@ -1,0 +1,14 @@
+[package]
+name = "mc-world"
+description = "Chunk storage, block registry and Anvil I/O for Minecraft 1.7.10"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mc-core.workspace = true
+mc-nbt.workspace = true
+mc-physics.workspace = true
+thiserror.workspace = true
+byteorder.workspace = true
+flate2.workspace = true

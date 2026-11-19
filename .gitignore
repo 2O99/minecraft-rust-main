@@ -1,0 +1,8 @@
+# Cargo's build output (tens of GB of compiler artefacts).
+/target/
+
+# The packaged launcher (tools\package-launcher.ps1).
+/dist/
+
+# Python bytecode caches (tools\mpserver scripts).
+__pycache__/
