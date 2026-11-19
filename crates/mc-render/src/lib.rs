@@ -13,6 +13,7 @@ pub mod gui_backend;
 pub mod lightmap;
 pub mod mesh;
 pub mod model;
+pub mod motion_blur;
 mod pool;
 pub mod tess;
 pub mod textures;

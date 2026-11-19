@@ -137,12 +137,9 @@ pub struct PlayerState {
     pub thrown: Vec<mc_item::ItemStack>,
     /// Lines `GuiChat` sent (`sendChatMessage`), for the game to pass on.
     pub sent_chat: Vec<String>,
-    /// `GuiChat`'s Tab completion requests (`C14PacketTabComplete`), the
-    /// server's answer (`S3APacketTabComplete`), and chat lines it prints
-    /// with their id (`printChatMessageWithOptionalDeletion`).
-    pub tab_requests: Vec<String>,
-    pub tab_matches: Option<Vec<String>>,
-    pub chat_notes: Vec<(mc_protocol::chat::Component, i32)>,
+    /// What `GuiChat` asked completions for (`C14PacketTabComplete`), for
+    /// the game to pass on. Never saved.
+    pub tab_complete: Option<String>,
     /// What the inventory screens did to the player's container, for a
     /// server to hear of (`PlayerControllerMP.windowClick`,
     /// `sendSlotPacket`, `closeScreen`). Never saved.
@@ -350,9 +347,7 @@ impl PlayerState {
             abilities,
             thrown: Vec::new(),
             sent_chat: Vec::new(),
-            tab_requests: Vec::new(),
-            tab_matches: None,
-            chat_notes: Vec::new(),
+            tab_complete: None,
             container_actions: Vec::new(),
             sent_slots: Vec::new(),
             craft: Default::default(),

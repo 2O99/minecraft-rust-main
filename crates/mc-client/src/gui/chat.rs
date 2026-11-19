@@ -685,16 +685,16 @@ pub struct GuiChat {
     history_index: usize,
     /// `field_146410_g`: what was typed before browsing the history.
     typed: String,
+    /// `field_146414_r`: completions were asked for and not yet answered.
+    waiting: bool,
+    /// `field_146417_i`: Tab steps through `completions`.
+    cycling: bool,
+    /// `field_146412_t`
+    completions: Vec<String>,
+    /// `field_146413_s`: the completion Tab writes next.
+    completion: usize,
     view: View,
     opened: bool,
-    /// `field_146414_r`: a Tab completion was asked for and not answered.
-    waiting: bool,
-    /// `field_146417_i`: Tab cycles through `found`.
-    cycling: bool,
-    /// `field_146416_h` (the completion's): the next of `found`.
-    found_index: usize,
-    /// `field_146412_t`: what the server matched.
-    found: Vec<String>,
 }
 
 impl GuiChat {
@@ -705,12 +705,12 @@ impl GuiChat {
             field: TextField::new(0, 0, 0, 0),
             history_index: 0,
             typed: String::new(),
-            view: View::default(),
-            opened: false,
             waiting: false,
             cycling: false,
-            found_index: 0,
-            found: Vec::new(),
+            completions: Vec::new(),
+            completion: 0,
+            view: View::default(),
+            opened: false,
         }
     }
 
@@ -738,67 +738,57 @@ impl GuiChat {
         }
     }
 
-    /// `func_146404_p_`, Tab: the next match in place of the word before
-    /// the cursor; the first Tab asks the server for them. With several,
-    /// they are listed in the chat (one line, replaced each time).
+    /// `func_146404_p_`: Tab. The first press asks the server to complete
+    /// the text before the cursor; while cycling, each press puts the next
+    /// completion in place of the word at the cursor, listing them all in
+    /// the chat when there are several.
     fn autocomplete(&mut self, ctx: &mut Ctx) {
+        let start = self.field.word_start();
         if self.cycling {
-            let start = self.field.word_start();
             self.field
                 .delete_from_cursor(start as i32 - self.field.cursor() as i32);
-            if self.found_index >= self.found.len() {
-                self.found_index = 0;
+            if self.completion >= self.completions.len() {
+                self.completion = 0;
             }
         } else {
-            let start = self.field.word_start();
-            self.found.clear();
-            self.found_index = 0;
+            self.completions.clear();
+            self.completion = 0;
             let before: String = self.field.text.chars().take(self.field.cursor()).collect();
-            // func_146405_a: C14PacketTabComplete with the text to the cursor.
-            if !before.is_empty() {
-                if let Some(p) = ctx.player.as_deref_mut() {
-                    p.tab_requests.push(before);
-                    self.waiting = true;
-                }
+            // func_146405_a
+            if !before.is_empty()
+                && let Some(p) = ctx.player.as_deref_mut()
+            {
+                p.tab_complete = Some(before);
+                self.waiting = true;
             }
-            if self.found.is_empty() {
+            if self.completions.is_empty() {
                 return;
             }
             self.cycling = true;
             self.field
                 .delete_from_cursor(start as i32 - self.field.cursor() as i32);
         }
-        if self.found.len() > 1 {
-            let list = self.found.join(", ");
-            if let Some(p) = ctx.player.as_deref_mut() {
-                p.chat_notes.push((Component::text(list), 1));
+        if self.completions.len() > 1 {
+            // printChatMessageWithOptionalDeletion(..., 1): the list
+            // replaces the last one.
+            let list = Component::text(self.completions.join(", "));
+            let o = ChatOptions::new(&*ctx.settings, &*ctx.cb);
+            let i18n = ctx.i18n;
+            if let Some(chat) = ctx.chat.as_deref_mut() {
+                chat.print(
+                    &list,
+                    1,
+                    ctx.update_counter,
+                    &ctx.fonts.vanilla,
+                    &o,
+                    &|k| i18n.template(k),
+                    true,
+                );
             }
         }
-        if let Some(word) = self.found.get(self.found_index).cloned() {
-            self.found_index += 1;
-            self.field.write(&word);
-        }
-    }
-
-    /// `func_146406_a`: the server's matches. Their common start goes in
-    /// when it adds to the word; else Tab's cycling starts.
-    fn matched(&mut self, ctx: &mut Ctx, matches: Vec<String>) {
-        if !self.waiting {
-            return;
-        }
-        self.cycling = false;
-        self.found = matches.iter().filter(|s| !s.is_empty()).cloned().collect();
-        let start = self.field.word_start();
-        let word: String = self.field.text.chars().skip(start).collect();
-        let common = common_prefix(&matches);
-        if !common.is_empty() && !word.eq_ignore_ascii_case(&common) {
-            self.field
-                .delete_from_cursor(start as i32 - self.field.cursor() as i32);
-            self.field.write(&common);
-        } else if !self.found.is_empty() {
-            self.cycling = true;
-            self.autocomplete(ctx);
-        }
+        let next = self.completions[self.completion].clone();
+        self.completion += 1;
+        self.field.write(&next);
     }
 
     /// `func_146403_a`: remember and send a line.
@@ -848,9 +838,13 @@ impl GuiChat {
             }
             ClickAction::SuggestCommand => self.field.set_text(&event.value),
             ClickAction::RunCommand => Self::send(ctx, &event.value),
-            // UPLOAD_SCREENSHOT and COPY_SCREENSHOT come only with
-            // CheatBreaker's screenshot message, and so with the
-            // screenshot key, which is not ported yet.
+            // CheatBreaker's screenshot message's "[Copy]".
+            ClickAction::CopyScreenshot => {
+                if !crate::screenshot::copy(ctx.game_dir, &event.value) {
+                    tracing::warn!("could not copy the screenshot {}", event.value);
+                }
+            }
+            // "[Upload]" (to imgur) is not ported, and never offered.
             _ => tracing::error!("Don't know how to handle {event:?}"),
         }
         Some(Action::None)
@@ -1106,12 +1100,8 @@ impl Screen for GuiChat {
         self.field.set_text(&text);
     }
 
-    fn tick(&mut self, ctx: &mut Ctx) {
+    fn tick(&mut self, _ctx: &mut Ctx) {
         self.field.tick();
-        // NetHandlerPlayClient.handleTabComplete: the server's answer.
-        if let Some(m) = ctx.player.as_deref_mut().and_then(|p| p.tab_matches.take()) {
-            self.matched(ctx, m);
-        }
     }
 
     fn draw(&mut self, ui: &mut Ui, mouse: (f32, f32)) {
@@ -1170,8 +1160,6 @@ impl Screen for GuiChat {
     }
 
     fn key_typed(&mut self, ctx: &mut Ctx, key: Key, ch: Option<char>) -> Action {
-        // keyTyped: any key drops an unanswered completion; Tab completes,
-        // any other ends the cycling.
         self.waiting = false;
         if key == Key::Tab {
             self.autocomplete(ctx);
@@ -1240,14 +1228,62 @@ impl Screen for GuiChat {
         Action::None
     }
 
+    /// `func_146406_a`: the server's completions. When they share a
+    /// longer start than the word typed, that start replaces the word;
+    /// otherwise Tab steps through them, starting now.
+    fn tab_completions(&mut self, ctx: &mut Ctx, matches: &[String]) {
+        if !self.waiting {
+            return;
+        }
+        self.cycling = false;
+        self.completions = matches.iter().filter(|m| !m.is_empty()).cloned().collect();
+        let start = self.field.word_start();
+        let word: String = self.field.text.chars().skip(start).collect();
+        let prefix = common_prefix(matches);
+        if !prefix.is_empty() && word.to_lowercase() != prefix.to_lowercase() {
+            self.field
+                .delete_from_cursor(start as i32 - self.field.cursor() as i32);
+            self.field.write(&prefix);
+        } else if !self.completions.is_empty() {
+            self.cycling = true;
+            self.autocomplete(ctx);
+        }
+    }
+
     fn is_chat(&self) -> bool {
         true
     }
 }
 
+/// `StringUtils.getCommonPrefix`: the start all of `strings` share.
+fn common_prefix(strings: &[String]) -> String {
+    let Some(first) = strings.first() else {
+        return String::new();
+    };
+    let mut len = first.chars().count();
+    for s in &strings[1..] {
+        len = first
+            .chars()
+            .zip(s.chars())
+            .take(len)
+            .take_while(|(a, b)| a == b)
+            .count();
+    }
+    first.chars().take(len).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_common_prefix_is_what_every_match_starts_with() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(common_prefix(&s(&["Notch", "Nox", "NoName"])), "No");
+        assert_eq!(common_prefix(&s(&["/help"])), "/help");
+        assert_eq!(common_prefix(&s(&["abc", "xyz"])), "");
+        assert_eq!(common_prefix(&[]), "");
+    }
 
     #[test]
     fn formatting_codes_are_stripped() {
@@ -1529,36 +1565,5 @@ mod tests {
         assert_eq!(line_alpha(200, false), 0);
         assert_eq!(line_alpha(190, false), 63);
         assert_eq!(line_alpha(500, true), 255);
-    }
-}
-
-/// `StringUtils.getCommonPrefix`: what every one of `words` starts with.
-fn common_prefix(words: &[String]) -> String {
-    let Some(first) = words.first() else {
-        return String::new();
-    };
-    let mut len = first.chars().count();
-    for w in &words[1..] {
-        len = first
-            .chars()
-            .zip(w.chars())
-            .take(len)
-            .take_while(|(a, b)| a == b)
-            .count();
-    }
-    first.chars().take(len).collect()
-}
-
-#[cfg(test)]
-mod tab_complete_tests {
-    use super::common_prefix;
-
-    #[test]
-    fn the_common_start_of_the_matches() {
-        let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(common_prefix(&w(&["cinnox21", "cinnamon", "cindy"])), "cin");
-        assert_eq!(common_prefix(&w(&["whoase"])), "whoase");
-        assert_eq!(common_prefix(&w(&["abc", "xyz"])), "");
-        assert_eq!(common_prefix(&[]), "");
     }
 }

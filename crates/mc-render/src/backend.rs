@@ -326,6 +326,9 @@ pub struct Renderer<'window> {
     /// The frame's chunk offsets, and what was last written there.
     instances: crate::frame_vertices::FrameVertices,
     last_instances: Option<(Vec<ChunkInstance>, std::ops::Range<u64>)>,
+    /// CheatBreaker's motion blur while it is on: the world pass draws
+    /// into its scene.
+    motion_blur: Option<crate::motion_blur::MotionBlur>,
 }
 
 /// The graphics APIs to try in turn: `WGPU_BACKEND` (vulkan, dx12, metal,
@@ -622,6 +625,7 @@ impl<'window> Renderer<'window> {
             present_modes: surface_caps.present_modes.clone(),
             instances: crate::frame_vertices::FrameVertices::new("chunk instances"),
             last_instances: None,
+            motion_blur: None,
         })
     }
 
@@ -1004,15 +1008,46 @@ impl<'window> Renderer<'window> {
         }
     }
 
-    /// The world's pass: `glClear` to the fog colour and of the depth.
+    /// Turn the motion blur on or off for the frames to come; on, its
+    /// targets follow the surface's size (and start over when it changes).
+    pub fn set_motion_blur(&mut self, on: bool) {
+        let size = self.size();
+        match (&self.motion_blur, on) {
+            (Some(b), true) if b.size() == size => {}
+            (_, true) => {
+                self.motion_blur = Some(crate::motion_blur::MotionBlur::new(
+                    &self.device,
+                    self.config.format,
+                    size,
+                ));
+            }
+            (_, false) => self.motion_blur = None,
+        }
+    }
+
+    /// Blur the world [`Self::begin_world_pass`] drew into the frame, while
+    /// the motion blur is on (`ShaderGroup.loadShaderGroup`).
+    pub fn record_motion_blur(&self, frame: &mut Frame, phosphor: [f32; 3], old: bool) {
+        if let Some(b) = &self.motion_blur {
+            b.record(&self.queue, &mut frame.encoder, &frame.view, phosphor, old);
+        }
+    }
+
+    /// The world's pass: `glClear` to the fog colour and of the depth. It
+    /// draws into the frame, or into the motion blur's scene while that is
+    /// on.
     pub fn begin_world_pass<'a>(&'a self, frame: &'a mut Frame) -> wgpu::RenderPass<'a> {
         let fog = self.world.fog_color;
+        let view = self
+            .motion_blur
+            .as_ref()
+            .map_or(&frame.view, |b| b.scene_view());
         frame
             .encoder
             .begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &frame.view,
+                    view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {

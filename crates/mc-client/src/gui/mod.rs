@@ -14,6 +14,7 @@ pub mod controls;
 pub mod crafting;
 pub mod create_world;
 pub mod creative;
+pub mod debug_overlay;
 pub mod dispenser;
 pub mod download_terrain;
 pub mod elements;
@@ -434,6 +435,8 @@ pub struct Ctx<'a> {
     pub cb: &'a mut crate::cb::Cb,
     /// `Minecraft.debugFPS`.
     pub fps: u32,
+    /// `ingameGUI.getUpdateCounter()`, which stamps new chat lines.
+    pub update_counter: i32,
 }
 
 impl Ctx<'_> {
@@ -609,6 +612,9 @@ pub trait Screen {
     fn is_main_menu(&self) -> bool {
         false
     }
+    /// `NetHandlerPlayClient.handleTabComplete`: the server's completions,
+    /// which only `GuiChat` takes (`func_146406_a`).
+    fn tab_completions(&mut self, _ctx: &mut Ctx, _matches: &[String]) {}
     /// `currentScreen instanceof GuiChat` (`GuiNewChat.getChatOpen`).
     fn is_chat(&self) -> bool {
         false

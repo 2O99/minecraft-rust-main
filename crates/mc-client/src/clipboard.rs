@@ -19,6 +19,12 @@ pub fn set(s: &str) {
     }
 }
 
+/// Put `file` on the clipboard as a file (AWT's `javaFileListFlavor`), to
+/// be pasted where files are. Only on Windows.
+pub fn set_file(file: &std::path::Path) -> bool {
+    imp::set_file(file)
+}
+
 #[cfg(windows)]
 mod imp {
     use windows_sys::Win32::Foundation::GlobalFree;
@@ -107,6 +113,62 @@ mod imp {
             true
         }
     }
+
+    /// `CF_HDROP`: a `DROPFILES` header, then the paths in UTF-16, each
+    /// ending in a 0, and one more 0.
+    const CF_HDROP: u32 = 15;
+
+    /// `DROPFILES`.
+    #[repr(C)]
+    struct DropFiles {
+        /// Where the paths start, from the header's start.
+        p_files: u32,
+        pt: [i32; 2],
+        f_nc: i32,
+        f_wide: i32,
+    }
+
+    pub fn set_file(file: &std::path::Path) -> bool {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = file.as_os_str().encode_wide().chain([0, 0]).collect();
+        let header = std::mem::size_of::<DropFiles>();
+        let Some(_open) = Open::new() else {
+            return false;
+        };
+        // SAFETY: the clipboard is open; the block holds the header and
+        // the paths, and belongs to the clipboard once it takes it.
+        unsafe {
+            if EmptyClipboard() == 0 {
+                return false;
+            }
+            let h = GlobalAlloc(GMEM_MOVEABLE, header + wide.len() * 2);
+            if h.is_null() {
+                return false;
+            }
+            let p = GlobalLock(h) as *mut u8;
+            if p.is_null() {
+                GlobalFree(h);
+                return false;
+            }
+            (p as *mut DropFiles).write_unaligned(DropFiles {
+                p_files: header as u32,
+                pt: [0, 0],
+                f_nc: 0,
+                f_wide: 1,
+            });
+            std::ptr::copy_nonoverlapping(
+                wide.as_ptr() as *const u8,
+                p.add(header),
+                wide.len() * 2,
+            );
+            GlobalUnlock(h);
+            if SetClipboardData(CF_HDROP, h).is_null() {
+                GlobalFree(h);
+                return false;
+            }
+            true
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -142,6 +204,10 @@ mod imp {
                 .success()
                 .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
         })
+    }
+
+    pub fn set_file(_file: &std::path::Path) -> bool {
+        false
     }
 
     pub fn set(s: &str) -> bool {

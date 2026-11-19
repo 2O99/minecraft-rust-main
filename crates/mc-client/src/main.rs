@@ -483,6 +483,23 @@ struct App {
     smooth_camera: mc_client::mouse::SmoothCamera,
     /// `GameSettings.hideGUI` (F1).
     hide_gui: bool,
+    /// `GameSettings.showDebugInfo` (F3).
+    show_debug: bool,
+    /// The renderers and entities the last frame drew, for the debug
+    /// screen (counted only while it shows).
+    debug_renders: mc_client::gui::debug_overlay::Renders,
+    debug_entities: mc_client::gui::debug_overlay::Entities,
+    /// `WorldRenderer.chunksUpdated`: the meshes uploaded this second, and
+    /// in the last whole one.
+    chunk_updates: u32,
+    last_chunk_updates: u32,
+    /// F2 was pressed: the next frame drawn is saved (`keyBindScreenshot`).
+    screenshot_due: bool,
+    /// Screenshots written off the game thread, back for the chat.
+    screenshots_saved: (
+        std::sync::mpsc::Sender<ScreenshotSaved>,
+        std::sync::mpsc::Receiver<ScreenshotSaved>,
+    ),
     audio: Audio,
     last_frame: Instant,
     /// `Mouse.isGrabbed`: the mouse turns the player.
@@ -508,14 +525,6 @@ struct App {
     /// (`WindowsMouse.createBlankCursor`).
     blank_cursor: Option<winit::window::CustomCursor>,
     frames: u32,
-    /// `WorldRenderer.chunksUpdated`: the meshes uploaded this second, and
-    /// last second's (F3).
-    chunk_updates: u32,
-    chunk_updates_shown: u32,
-    /// `GameSettings.showDebugInfo` (F3).
-    show_debug: bool,
-    /// F2 was pressed: the next frame is saved to `screenshots/`.
-    screenshot_wanted: bool,
     fps_timer: Instant,
     /// `Minecraft.debugFPS`: frames in the last whole second.
     fps: u32,
@@ -723,6 +732,7 @@ macro_rules! ctx {
                     chat,
                     cb: &mut app.cb,
                     fps: app.fps,
+                    update_counter: app.hud.update_counter,
                 },
                 &mut app.screens,
             )),
@@ -836,6 +846,13 @@ impl App {
             snap_look: Default::default(),
             smooth_camera: Default::default(),
             hide_gui: false,
+            show_debug: false,
+            debug_renders: Default::default(),
+            debug_entities: Default::default(),
+            chunk_updates: 0,
+            last_chunk_updates: 0,
+            screenshot_due: false,
+            screenshots_saved: std::sync::mpsc::channel(),
             audio: Audio::default(),
             last_frame: Instant::now(),
             cursor_locked: false,
@@ -848,10 +865,6 @@ impl App {
             look_from_cursor: false,
             blank_cursor: None,
             frames: 0,
-            chunk_updates: 0,
-            chunk_updates_shown: 0,
-            show_debug: false,
-            screenshot_wanted: false,
             fps_timer: Instant::now(),
             fps: 0,
             focused: true,
@@ -1212,6 +1225,13 @@ impl App {
                 match request {
                     UiRequest::Chat(c) => self.print_chat(&c),
                     UiRequest::HandleChat(c) => self.handle_chat(&c),
+                    UiRequest::TabComplete(matches) => {
+                        if let Some((mut ctx, screens)) = ctx!(self)
+                            && let Some(top) = screens.last_mut()
+                        {
+                            top.tab_completions(&mut ctx, &matches);
+                        }
+                    }
                     UiRequest::DownloadTerrain => {
                         let server = self
                             .session
@@ -1288,144 +1308,8 @@ impl App {
         }
     }
 
-    /// `ScreenShotHelper.saveScreenshot` (F2): this frame into
-    /// `screenshots/` as `yyyy-MM-dd_HH.mm.ss.png` (`_2`, `_3`… when taken),
-    /// and "Saved screenshot as …" in the chat.
-    fn save_screenshot(&mut self) {
-        let result = (|| -> Result<String, String> {
-            let pixels = self
-                .render_frame(true)?
-                .ok_or("the frame could not be read")?;
-            let (w, h) = self.renderer.as_ref().ok_or("no renderer")?.size();
-            let dir = self.opts.game_dir.join("screenshots");
-            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            let stamp = chrono::Local::now().format("%Y-%m-%d_%H.%M.%S").to_string();
-            let name = (1..)
-                .map(|i| {
-                    if i == 1 {
-                        format!("{stamp}.png")
-                    } else {
-                        format!("{stamp}_{i}.png")
-                    }
-                })
-                .find(|n| !dir.join(n).exists())
-                .unwrap_or_else(|| format!("{stamp}.png"));
-            // Opaque, as the frame is shown.
-            let mut pixels = pixels;
-            for a in pixels.iter_mut().skip(3).step_by(4) {
-                *a = 255;
-            }
-            image::save_buffer(dir.join(&name), &pixels, w, h, image::ExtendedColorType::Rgba8)
-                .map_err(|e| e.to_string())?;
-            Ok(name)
-        })();
-        let message = match result {
-            Ok(name) => serde_json::json!({
-                "translate": "screenshot.success",
-                "with": [{ "text": name, "underlined": true }],
-            }),
-            Err(e) => serde_json::json!({
-                "translate": "screenshot.failure",
-                "with": [e],
-            }),
-        };
-        if let Ok(c) = Component::from_json(&message) {
-            self.print_chat(&c);
-        }
-    }
-
-    /// `GuiIngame`'s debug screen (F3): the lines on the left (white, then
-    /// the position in grey from y 64) and on the right.
-    fn debug_lines(&self) -> Option<(Vec<String>, Vec<String>, Vec<String>)> {
-        let s = self.session.as_ref()?;
-        let g = &s.game;
-        let loaded = g.world.len();
-        let entities =
-            g.players.len() + g.items.len() + g.falling.len() + g.projectiles.len() + g.bolts.len();
-        let fx = &g.effects;
-        let particles = fx.misc.len() + fx.digging.len() + fx.items.len() + fx.emitters.len();
-        let top = vec![
-            format!(
-                "Minecraft 1.7.10 ({} fps, {} chunk updates)",
-                self.fps, self.chunk_updates_shown
-            ),
-            format!("C: {}/{loaded}", s.chunks.len()),
-            format!("E: {entities}"),
-            format!("P: {particles}. T: All: {}", entities + 1),
-            format!("MultiplayerChunkCache: {loaded}, {loaded}"),
-        ];
-        let e = &g.entity.e;
-        let (bx, by, bz) = (
-            e.pos_x.floor() as i32,
-            e.pos_y.floor() as i32,
-            e.pos_z.floor() as i32,
-        );
-        // Java's Float.toString: always a decimal point.
-        let java_float = |f: f32| {
-            let t = format!("{f}");
-            if t.contains('.') || t.contains('e') || t.contains("inf") || t.contains("NaN") {
-                t
-            } else {
-                format!("{t}.0")
-            }
-        };
-        let dirs = ["SOUTH", "WEST", "NORTH", "EAST"];
-        let f = ((e.rotation_yaw * 4.0 / 360.0) as f64 + 0.5).floor() as i32 & 3;
-        let mut wrapped = e.rotation_yaw % 360.0;
-        if wrapped >= 180.0 {
-            wrapped -= 360.0;
-        }
-        if wrapped < -180.0 {
-            wrapped += 360.0;
-        }
-        let mut pos = vec![
-            format!("x: {:.5} ({bx}) // c: {} ({})", e.pos_x, bx >> 4, bx & 15),
-            format!(
-                "y: {:.3} (feet pos, {:.3} eyes pos)",
-                e.feet_y(),
-                e.pos_y
-            ),
-            format!("z: {:.5} ({bz}) // c: {} ({})", e.pos_z, bz >> 4, bz & 15),
-            format!("f: {f} ({}) / {}", dirs[f as usize], java_float(wrapped)),
-        ];
-        let chunk = g.world.chunk(bx >> 4, bz >> 4);
-        let (lx, lz) = ((bx & 15) as usize, (bz & 15) as usize);
-        if let Some(c) = chunk {
-            pos.push(format!(
-                "lc: {} b: {} bl: {} sl: {} rl: {}",
-                c.top_filled_segment() + 15,
-                biome_or_default(g.world.biome_id(bx, bz)).name,
-                c.saved_light_value(mc_world::LightType::Block, lx, by, lz),
-                c.saved_light_value(mc_world::LightType::Sky, lx, by, lz),
-                c.block_light_value(lx, by, lz, 0),
-            ));
-        }
-        let a = &g.player.abilities;
-        pos.push(format!(
-            "ws: {:.3}, fs: {:.3}, g: {}, fl: {}",
-            a.walk_speed,
-            a.fly_speed,
-            e.on_ground,
-            chunk.map_or(0, |c| c.height_value(lx, lz))
-        ));
-        let (used, max) = mc_client::cb::mods::memory_usage::bytes();
-        let mb = |b: u64| b / 1024 / 1024;
-        let pct = |b: u64| if max == 0 { 0 } else { b * 100 / max };
-        let right = vec![
-            format!("Used memory: {}% ({}MB) of {}MB", pct(used), mb(used), mb(max)),
-            format!("Allocated memory: {}% ({}MB)", pct(used), mb(used)),
-        ];
-        Some((top, pos, right))
-    }
-
     /// `GuiNewChat.printChatMessage`
     fn print_chat(&mut self, c: &Component) {
-        self.print_chat_with_id(c, 0);
-    }
-
-    /// `GuiNewChat.printChatMessageWithOptionalDeletion`: a line that
-    /// replaces the last one with the same id (0: none).
-    fn print_chat_with_id(&mut self, c: &Component, id: i32) {
         let open = self.screens.last().is_some_and(|s| s.is_chat());
         let Some(fonts) = self.fonts.as_ref() else {
             return;
@@ -1433,7 +1317,7 @@ impl App {
         let i18n = &self.i18n;
         self.hud.chat.print(
             c,
-            id,
+            0,
             self.hud.update_counter,
             &fonts.vanilla,
             &ChatOptions::new(&self.settings, &self.cb),
@@ -1488,7 +1372,7 @@ impl App {
         }
     }
 
-    /// `Display.setTitle`, with the frame rate this port shows.
+    /// `Display.setTitle`.
     fn update_title(&self) {
         let Some(w) = &self.window else {
             return;
@@ -1501,7 +1385,7 @@ impl App {
         } else {
             "Minecraft 1.7.10".to_string()
         };
-        w.set_title(&format!("{title} \u{2014} {} fps", self.fps));
+        w.set_title(&title);
     }
 
     /// `EntityPlayerMP`'s constructor: a random point within 10 blocks of
@@ -1666,8 +1550,6 @@ impl App {
                     .collect(),
             },
         );
-        // WorldRenderer.chunksUpdated, for F3.
-        self.chunk_updates += 1;
         true
     }
 
@@ -1682,6 +1564,7 @@ impl App {
         while let Some(done) = self.meshers.try_recv() {
             uploaded += usize::from(self.upload_mesh(done));
         }
+        self.chunk_updates += uploaded as u32;
         let (Some(session), Some(atlas)) = (self.session.as_mut(), self.atlas.as_ref()) else {
             return uploaded;
         };
@@ -2800,11 +2683,10 @@ impl App {
                 mc_client::cb::mods::chat::sent(&mut self.cb, self.clock_ms);
             }
         }
-        // GuiChat's Tab completion requests, and the lines it prints.
-        for text in std::mem::take(&mut s.game.player.tab_requests) {
-            s.game.request_tab_complete(&text);
+        // What GuiChat asked completions for (C14PacketTabComplete).
+        if let Some(text) = s.game.player.tab_complete.take() {
+            s.game.tab_complete(&text, &username);
         }
-        let chat_notes = std::mem::take(&mut s.game.player.chat_notes);
         // What the inventory screens did (PlayerControllerMP.windowClick).
         s.game.drain_container_actions();
         // Stacks thrown out of the inventory screens.
@@ -2818,9 +2700,6 @@ impl App {
         self.hud.tick(&s.game.player);
         self.play_world_events();
         self.handle_ui_requests();
-        for (c, id) in chat_notes {
-            self.print_chat_with_id(&c, id);
-        }
         let Some(s) = self.session.as_ref() else {
             return;
         };
@@ -3022,11 +2901,6 @@ impl App {
                 self.raw_keys.remove(&lwjgl);
             }
         }
-        // Minecraft.dispatchKeypresses: the screenshot key, whatever the
-        // screen.
-        if pressed && !repeat && lwjgl != 0 && lwjgl == self.binding("key.screenshot") {
-            self.screenshot_wanted = true;
-        }
         if !self.screens.is_empty() {
             if pressed {
                 self.key_code = lwjgl;
@@ -3072,9 +2946,8 @@ impl App {
         if lwjgl == 59 {
             self.hide_gui = !self.hide_gui;
         }
-        // F3 toggles showDebugInfo.
-        if lwjgl == 61 {
-            self.show_debug = !self.show_debug;
+        if !repeat {
+            self.debug_keys(lwjgl);
         }
         let bound = |app: &App, desc: &str| app.binding(desc) == lwjgl;
         // keyBindTogglePerspective: first person → behind → in front.
@@ -3131,6 +3004,101 @@ impl App {
         }
     }
 
+    /// `Minecraft.runTick`'s debug keys, with no screen open: F3 shows or
+    /// hides the debug screen; with F3 held, T or S reload the resources,
+    /// A meshes the chunks again, H turns the advanced tooltips and P the
+    /// pause on lost focus on or off.
+    fn debug_keys(&mut self, code: i32) {
+        const F3: i32 = 61;
+        if self.raw_keys.contains(&F3) {
+            match code {
+                20 | 31 => self.refresh_resources(),
+                30 => self.remesh(),
+                35 | 25 => {
+                    if code == 35 {
+                        self.settings.advanced_item_tooltips =
+                            !self.settings.advanced_item_tooltips;
+                    } else {
+                        self.settings.pause_on_lost_focus = !self.settings.pause_on_lost_focus;
+                    }
+                    if let Err(e) = self.settings.save(&self.opts.game_dir) {
+                        eprintln!("could not save options: {e}");
+                    }
+                }
+                _ => {}
+            }
+        }
+        if code == F3 {
+            self.show_debug = !self.show_debug;
+        }
+    }
+
+    /// The motion blur this frame is drawn with, if any.
+    fn motion_blur(&self) -> Option<mc_client::cb::motion_blur::MotionBlur> {
+        let top = self.screens.last();
+        mc_client::cb::motion_blur::active(
+            self.cb.motion_blur(),
+            self.session.is_some(),
+            top.is_some(),
+            top.is_some_and(|s| s.is_hud_editor()),
+            self.cb.global.bool(mc_client::cb::global::GUI_BLUR),
+        )
+    }
+
+    /// What the debug screen shows this frame.
+    fn debug_info(&self) -> Option<mc_client::gui::debug_overlay::DebugInfo> {
+        use mc_client::gui::debug_overlay::{Column, DebugInfo};
+        let s = self.session.as_ref()?;
+        let g = &s.game;
+        let e = &g.entity.e;
+        let world = &g.world;
+        let (x, y, z) = (
+            e.pos_x.floor() as i32,
+            e.pos_y.floor() as i32,
+            e.pos_z.floor() as i32,
+        );
+        // blockExists: a loaded column, within the height.
+        let column = (0..256)
+            .contains(&y)
+            .then(|| world.chunk(x >> 4, z >> 4))
+            .flatten()
+            .map(|c| Column {
+                top: c.top_filled_segment() + 15,
+                biome: mc_world::biome::biome_or_default(
+                    c.biome((x & 15) as usize, (z & 15) as usize),
+                )
+                .name,
+                block_light: world.saved_light_value(mc_world::LightType::Block, x, y, z),
+                sky_light: world.saved_light_value(mc_world::LightType::Sky, x, y, z),
+                raw_light: world.block_light_value(x, y, z, 0),
+            });
+        let (memory_used, memory_allocated, memory_max) =
+            mc_client::cb::mods::memory_usage::debug_memory();
+        let fx = &g.effects;
+        Some(DebugInfo {
+            fps: self.fps,
+            chunk_updates: self.last_chunk_updates,
+            renders: self.debug_renders,
+            entities: self.debug_entities,
+            particles: fx.misc.len() + fx.digging.len() + fx.items.len(),
+            loaded_entities: self.debug_entities.total,
+            chunks: world.len(),
+            memory_used,
+            memory_allocated,
+            memory_max,
+            pos: [e.pos_x, e.bounding_box.min_y, e.pos_z],
+            // posY: the client player's is its eyes' (yOffset 1.62).
+            eyes_y: e.pos_y,
+            yaw: e.rotation_yaw,
+            column,
+            walk_speed: g.player.abilities.walk_speed,
+            fly_speed: g.player.abilities.fly_speed,
+            on_ground: e.on_ground,
+            height: world.height_value(x, z),
+            shader: self.motion_blur().map(|b| b.name()),
+        })
+    }
+
     /// `KeyBinding.setKeyBindState` and `onTick` for a key or button.
     fn binding_event(&mut self, code: i32, pressed: bool) {
         if pressed {
@@ -3143,9 +3111,9 @@ impl App {
     }
 
     /// `Minecraft.func_152348_aa`: on a key's first press, whatever the
-    /// screen, the fullscreen key (F11) toggles the display; the press
-    /// `GuiControls` has just bound to a key binding is left alone. (Its
-    /// other key, the screenshot one, is not ported.)
+    /// screen, the fullscreen key (F11) toggles the display and the
+    /// screenshot key (F2) saves the next frame; the press `GuiControls`
+    /// has just bound to a key binding is left alone.
     fn display_keys(&mut self, code: i32, repeat: bool) {
         if code == 0 || repeat {
             return;
@@ -3155,8 +3123,64 @@ impl App {
             .last()
             .and_then(|s| s.key_bound_at())
             .is_some_and(|t| t > self.clock_ms - 20);
-        if !just_bound && code == self.binding("key.fullscreen") {
+        if just_bound {
+            return;
+        }
+        if code == self.binding("key.fullscreen") {
             self.toggle_fullscreen();
+        } else if code == self.binding("key.screenshot") {
+            self.screenshot_due = true;
+            // CheatBreaker: "Make Shutter Sound".
+            if self.cb.global.bool("Make Shutter Sound") {
+                self.audio.play_client("shutter", 1.0);
+            }
+        }
+    }
+
+    /// The screenshot frame: drawn offscreen (the screen keeps the last
+    /// frame a moment longer) and written off the game thread.
+    fn take_screenshot(&mut self) {
+        let size = self.renderer.as_ref().map(|r| r.size());
+        match (self.render_frame(true), size) {
+            (Ok(Some(pixels)), Some(size)) => mc_client::screenshot::save(
+                pixels,
+                size,
+                &self.opts.game_dir,
+                self.screenshots_saved.0.clone(),
+            ),
+            (Err(e), _) => eprintln!("Couldn't save screenshot: {e}"),
+            _ => {}
+        }
+    }
+
+    /// A screenshot written: CheatBreaker's chat message, and the copy
+    /// "Copy Screenshot Automatically" asks for.
+    fn screenshots_written(&mut self) {
+        while let Ok(result) = self.screenshots_saved.1.try_recv() {
+            let file = match result {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("Couldn't save screenshot: {e}");
+                    continue;
+                }
+            };
+            let g = &self.cb.global;
+            let o = mc_client::screenshot::Options {
+                send_message: g.bool("Send Message"),
+                compact: g.bool("Compact Options"),
+                open: g.bool("Show Open Option"),
+                copy: g.bool("Show Copy Option"),
+                copy_automatically: g.bool("Copy Screenshot Automatically"),
+            };
+            if o.copy_automatically
+                && let Some(name) = file.file_name()
+            {
+                mc_client::screenshot::copy(&self.opts.game_dir, &name.to_string_lossy());
+            }
+            if o.send_message {
+                let m = mc_client::screenshot::message(&file, &o);
+                self.print_chat(&m);
+            }
         }
     }
 
@@ -3714,6 +3738,21 @@ impl App {
             .filter(|c| frustum.sees_column(c.pos.0, c.pos.1))
             .copied()
             .collect();
+        if self.show_debug {
+            let drawn = visible
+                .iter()
+                .filter(|c| c.solid.is_some() || c.translucent.is_some())
+                .count();
+            self.debug_renders = mc_client::gui::debug_overlay::Renders {
+                rendered: drawn,
+                loaded: list.len(),
+                clipped: list.len() - visible.len(),
+                skipping: visible.len() - drawn,
+            };
+            let (rendered, total) =
+                render::entity_counts(&s.game, &frustum, scene.view.origin, opts.third_person != 0);
+            self.debug_entities = mc_client::gui::debug_overlay::Entities { rendered, total };
+        }
         // Every vertex is written now; the draws are recorded in one render
         // pass with the HUD's (see `record_world`).
         let prep = r.prepare_world(&scene.view, atlas, &visible);
@@ -3746,13 +3785,12 @@ impl App {
         self.advance(dt * 1000.0);
         self.apply_mouse_look();
         self.update_world_params(self.tick_accumulator / 50.0);
-        // F2: this frame saved first, then shown as usual.
-        if draw && std::mem::take(&mut self.screenshot_wanted) {
-            self.save_screenshot();
-        }
-        if draw && let Err(e) = self.render_frame(false) {
+        if draw && std::mem::take(&mut self.screenshot_due) {
+            self.take_screenshot();
+        } else if draw && let Err(e) = self.render_frame(false) {
             eprintln!("render error: {e}");
         }
+        self.screenshots_written();
         if self.quit {
             event_loop.exit();
             return;
@@ -3785,9 +3823,8 @@ impl App {
         let elapsed = self.fps_timer.elapsed().as_secs_f32();
         if elapsed >= 1.0 {
             self.fps = (self.frames as f32 / elapsed).round() as u32;
-            self.chunk_updates_shown = std::mem::take(&mut self.chunk_updates);
-            self.update_title();
             self.frames = 0;
+            self.last_chunk_updates = std::mem::take(&mut self.chunk_updates);
             self.fps_timer = Instant::now();
         }
     }
@@ -3800,9 +3837,11 @@ impl App {
         // nothing below replaces.
         let list: Vec<DrawChunk<'static>> = unsafe { std::mem::transmute(list) };
         let vsync = self.settings.vsync;
+        let blur = self.motion_blur();
         let renderer = self.renderer.as_mut().ok_or("no renderer")?;
         // Display.setVSyncEnabled when the option changes.
         renderer.set_vsync(vsync);
+        renderer.set_motion_blur(blur.is_some());
         let mut frame = if capture {
             renderer.begin_capture()
         } else {
@@ -3831,15 +3870,13 @@ impl App {
         // while no screen is open).
         let hud_world = self.hud_world();
         let mut cb_info = self.cb_hud_info();
+        let debug = if self.show_debug {
+            self.debug_info()
+        } else {
+            None
+        };
+        cb_info.show_debug = self.show_debug;
         let show_hud = !self.hide_gui || !self.screens.is_empty();
-        // F3: the debug screen, over which CheatBreaker's mods only show
-        // with "Show HUD while in debug view".
-        let debug = if self.show_debug { self.debug_lines() } else { None };
-        let cb_hud = debug.is_none()
-            || self
-                .cb
-                .global
-                .bool(mc_client::cb::global::SHOW_HUD_IN_DEBUG);
         self.refresh_chat();
         let mut hud = self
             .session
@@ -3858,20 +3895,14 @@ impl App {
             let gui_mouse = res.mouse(w, h, mouse.0, mouse.1);
             cb_info.hides_chat = screens.last().is_some_and(|s| s.hides_chat(gui_mouse));
             g.draw(&mut l, &mut ctx, p, hud_world, partial);
-            if let Some((top, pos, right)) = &debug {
-                let font = &ctx.fonts.vanilla;
-                for (i, t) in top.iter().enumerate() {
-                    font.draw_to(&mut l, t, 2.0, 2.0 + 10.0 * i as f32, 0xFFFF_FFFF, true);
-                }
-                for (i, t) in pos.iter().enumerate() {
-                    font.draw_to(&mut l, t, 2.0, 64.0 + 8.0 * i as f32, 0xFFE0_E0E0, true);
-                }
-                for (i, t) in right.iter().enumerate() {
-                    let x = res.width_f as f32 - font.string_width(t) as f32 - 2.0;
-                    font.draw_to(&mut l, t, x, 2.0 + 10.0 * i as f32, 0xFFE0_E0E0, true);
-                }
+            if let Some(d) = &debug {
+                mc_client::gui::debug_overlay::draw(
+                    &mut l,
+                    &ctx.fonts.vanilla,
+                    res.width as i32,
+                    d,
+                );
             }
-            if cb_hud {
             // CheatBreaker's PreviewDrawEvent / GuiDrawBypassDebugEvent
             // / GuiDrawEvent, under the chat (the Chat mod's on the
             // HUD among them).
@@ -3884,7 +3915,6 @@ impl App {
                 Some(&mut g.chat),
                 g.update_counter,
             );
-            }
             l.set_color(1.0, 1.0, 1.0, 1.0);
             l.set_blend(mc_render::Blend::Alpha);
             l.set_scissor(None);
@@ -3922,8 +3952,26 @@ impl App {
             recorded = Some((ui.passes, ui.list));
         }
         let renderer = self.renderer.as_mut().ok_or("no renderer")?;
-        // The world, then the HUD over it, in one render pass.
-        if let (Some(w), Some(gui), Some(tess)) = (&world, self.gui.as_mut(), self.tess.as_ref()) {
+        // The world, then the HUD over it, in one render pass; with the
+        // motion blur, the world, the blur, then the HUD.
+        if let (Some(w), Some(gui), Some(tess), Some(b)) =
+            (&world, self.gui.as_ref(), self.tess.as_ref(), blur)
+        {
+            record_world(renderer, tess, gui, &mut frame, w, None);
+            renderer.record_motion_blur(&mut frame, b.phosphor, b.old);
+            if let Some(l) = &hud_list {
+                gui.draw(
+                    &renderer.device,
+                    &renderer.queue,
+                    &mut frame.encoder,
+                    &frame.view,
+                    l,
+                    None,
+                );
+            }
+        } else if let (Some(w), Some(gui), Some(tess)) =
+            (&world, self.gui.as_mut(), self.tess.as_ref())
+        {
             if let Some(l) = &hud_list {
                 gui.prepare_in_pass(&renderer.device, &renderer.queue, l);
             }
@@ -4056,15 +4104,15 @@ impl App {
     /// One simulated frame of `ms` milliseconds in capture mode.
     fn capture_step(&mut self, ms: f32) {
         self.advance(ms);
-        if std::mem::take(&mut self.screenshot_wanted) {
-            self.save_screenshot();
-        }
         self.update_zoom();
         let partial = self.tick_accumulator / 50.0;
         self.update_world_params(partial);
-        if let Err(e) = self.render_frame(true) {
+        if std::mem::take(&mut self.screenshot_due) {
+            self.take_screenshot();
+        } else if let Err(e) = self.render_frame(true) {
             eprintln!("frame: {e}");
         }
+        self.screenshots_written();
     }
 
     /// A capture-mode key event; Shift and Control also change the
@@ -4222,6 +4270,9 @@ impl App {
     }
 }
 
+/// A screenshot's file once written, or why it could not be.
+type ScreenshotSaved = Result<PathBuf, String>;
+
 /// A frame's world, built and uploaded, waiting to be recorded.
 struct WorldFrame {
     scene: render::Scene,
@@ -4283,9 +4334,12 @@ fn record_world(
     }
 }
 
+/// One of vanilla's window icons (`Minecraft.startGame`'s
+/// `Display.setIcon`: `icons/icon_16x16.png` and `icons/icon_32x32.png` from
+/// the default resources), or `None` when the assets lack it.
 /// The window's icon: the launcher's (the face from its background),
 /// carried in the executable.
-fn window_icon() -> Option<winit::window::Icon> {
+fn akeno_icon() -> Option<winit::window::Icon> {
     const ICON: &[u8] = include_bytes!("../assets/icon.png");
     let img = image::load_from_memory_with_format(ICON, image::ImageFormat::Png)
         .ok()?
@@ -4294,22 +4348,29 @@ fn window_icon() -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
 }
 
+fn window_icon(assets: Option<&Assets>, resource: &str) -> Option<winit::window::Icon> {
+    let bytes = assets?.read_default(resource).ok()?;
+    let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (w, h) = image.dimensions();
+    winit::window::Icon::from_rgba(image.into_raw(), w, h).ok()
+}
+
 impl ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
         let (w, h) = self.opts.size;
+        let assets = self.assets.as_ref();
         let attrs = Window::default_attributes()
             .with_title("Minecraft 1.7.10")
             .with_inner_size(winit::dpi::PhysicalSize::new(w, h))
             .with_visible(self.opts.screenshot.is_none())
-            .with_window_icon(window_icon());
-        // The taskbar's (large) icon too.
+            .with_window_icon(akeno_icon().or_else(|| window_icon(assets, "icons/icon_16x16.png")));
         #[cfg(windows)]
         let attrs = {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attrs.with_taskbar_icon(window_icon())
+            attrs.with_taskbar_icon(akeno_icon().or_else(|| window_icon(assets, "icons/icon_32x32.png")))
         };
         let window = Arc::new(
             event_loop

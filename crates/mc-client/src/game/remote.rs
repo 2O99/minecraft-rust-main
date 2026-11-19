@@ -85,8 +85,26 @@ pub enum UiRequest {
     CloseGameOver,
     /// `/cb debug`
     ToggleDebug,
+    /// `S3APacketTabComplete`: completions for the chat.
+    TabComplete(Vec<String>),
     /// `NetHandlerPlayClient.onDisconnect`: the connection ended.
     Disconnected(Component),
+}
+
+/// `MinecraftServer.getPossibleCompletions` in a single-player game: no
+/// server command is ported, so a command completes to nothing; otherwise
+/// the last word completes to the names of the players that start with it
+/// (`CommandBase.doesStringStartWith`), here only this one.
+pub fn local_completions(text: &str, username: &str) -> Vec<String> {
+    if text.starts_with('/') {
+        return Vec::new();
+    }
+    let last = text.rsplit(' ').next().unwrap_or("");
+    if username.to_lowercase().starts_with(&last.to_lowercase()) {
+        vec![username.to_string()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// `S01PacketJoinGame`
@@ -677,6 +695,7 @@ impl Game {
                 });
             }
             P::Chat { json } => self.ui.push(UiRequest::HandleChat(parse_chat(&json))),
+            P::TabComplete { matches } => self.ui.push(UiRequest::TabComplete(matches)),
             P::TimeUpdate {
                 total_time,
                 day_time,
@@ -1213,11 +1232,9 @@ impl Game {
                     scoreboard_threw("handleTeams", done);
                 }
             }
-            // handleTabComplete: for GuiChat (which takes it if it is open).
-            P::TabComplete { matches } => self.player.tab_matches = Some(matches),
             // Mobs, paintings, experience orbs, vehicles, other entities'
-            // effects and attributes, signs, maps, tile entities and
-            // statistics are not ported.
+            // effects and attributes, signs, maps, tile entities,
+            // statistics and tab completion are not ported.
             _ => {}
         }
     }
@@ -2827,16 +2844,6 @@ impl Game {
     /// game's integrated server (`NetHandlerPlayServer.processChatMessage`)
     /// answers itself, in chat packets. Whether the line went on (which
     /// starts the Chat mod's ding cooldown).
-    /// `C14PacketTabComplete`: what to complete, to the server. (The
-    /// integrated server's completion is not ported.)
-    pub fn request_tab_complete(&mut self, text: &str) {
-        if self.is_remote() {
-            self.send(ClientPacket::TabComplete {
-                text: text.to_string(),
-            });
-        }
-    }
-
     pub fn send_chat(&mut self, line: &str, username: &str) -> bool {
         if line == "/cb chat" {
             // ChatHandler.sendBrandedChatMessage
@@ -2874,6 +2881,20 @@ impl Game {
             )));
         }
         true
+    }
+
+    /// `C14PacketTabComplete`: a server answers in an
+    /// `S3APacketTabComplete`; a single-player game's integrated server
+    /// answers itself ([`local_completions`]).
+    pub fn tab_complete(&mut self, text: &str, username: &str) {
+        if self.is_remote() {
+            self.send(ClientPacket::TabComplete {
+                text: text.to_string(),
+            });
+        } else {
+            self.ui
+                .push(UiRequest::TabComplete(local_completions(text, username)));
+        }
     }
 
     /// `Minecraft.runTick` against a server.
@@ -3103,6 +3124,14 @@ impl Game {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_player_game_completes_the_last_word_to_the_player() {
+        assert_eq!(local_completions("hi st", "Steve"), vec!["Steve"]);
+        assert_eq!(local_completions("hi ", "Steve"), vec!["Steve"]);
+        assert!(local_completions("hi x", "Steve").is_empty());
+        assert!(local_completions("/gamemode st", "Steve").is_empty());
+    }
     use mc_item::item_by_name;
 
     #[test]

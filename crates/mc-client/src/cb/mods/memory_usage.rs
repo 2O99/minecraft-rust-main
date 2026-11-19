@@ -22,14 +22,20 @@ pub fn usage(used: u64, max: u64) -> i64 {
 }
 
 /// The percentage the mod shows now.
-/// The memory in use and the most there is (`totalMemory − freeMemory`,
-/// `maxMemory`), in bytes, for the debug screen.
-pub fn bytes() -> (u64, u64) {
-    (used_bytes().unwrap_or(0), max_bytes())
-}
-
 pub fn percent() -> i64 {
     usage(used_bytes().unwrap_or(0), max_bytes())
+}
+
+/// The debug screen's memory: in use (`totalMemory - freeMemory`), held
+/// (`totalMemory`: the larger of the private bytes and the working set)
+/// and the most (`maxMemory`).
+pub fn debug_memory() -> (u64, u64, u64) {
+    let (used, held) = counters().unwrap_or((0, 0));
+    (used, held.max(used), max_bytes())
+}
+
+fn used_bytes() -> Option<u64> {
+    counters().map(|(used, _)| used)
 }
 
 /// What `Runtime.maxMemory` would be: a quarter of the physical memory.
@@ -38,8 +44,9 @@ fn max_bytes() -> u64 {
     *MAX.get_or_init(|| physical_bytes().unwrap_or(0) / 4)
 }
 
+/// The process's private bytes and its working set.
 #[cfg(windows)]
-fn used_bytes() -> Option<u64> {
+fn counters() -> Option<(u64, u64)> {
     use windows_sys::Win32::System::ProcessStatus::{
         GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
@@ -54,7 +61,7 @@ fn used_bytes() -> Option<u64> {
             &mut c as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS,
             c.cb,
         );
-        (ok != 0).then_some(c.PrivateUsage as u64)
+        (ok != 0).then_some((c.PrivateUsage as u64, c.WorkingSetSize as u64))
     }
 }
 
@@ -84,8 +91,9 @@ fn proc_kb(file: &str, field: &str) -> Option<u64> {
 }
 
 #[cfg(not(windows))]
-fn used_bytes() -> Option<u64> {
-    proc_kb("/proc/self/status", "RssAnon:")
+fn counters() -> Option<(u64, u64)> {
+    let used = proc_kb("/proc/self/status", "RssAnon:")?;
+    Some((used, proc_kb("/proc/self/status", "VmRSS:").unwrap_or(used)))
 }
 
 #[cfg(not(windows))]

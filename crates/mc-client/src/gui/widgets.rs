@@ -682,30 +682,30 @@ impl TextField {
         self.selection = self.cursor;
     }
 
-    /// `getNthWordFromPos`.
-    /// The cursor, in characters.
+    /// `getCursorPosition`.
     pub fn cursor(&self) -> usize {
         self.cursor
     }
 
-    /// `func_146197_a(-1, cursor, false)`: where the word the cursor ends
-    /// starts, spaces before the cursor not skipped (an empty word after a
-    /// space).
+    /// `func_146197_a(-1, getCursorPosition(), false)`: where the word the
+    /// cursor ends starts (after the last space before it).
     pub fn word_start(&self) -> usize {
-        let chars: Vec<char> = self.text.chars().collect();
-        let mut i = self.cursor.min(chars.len());
-        while i > 0 && chars[i - 1] != ' ' {
-            i -= 1;
-        }
-        i
+        self.text
+            .chars()
+            .take(self.cursor)
+            .collect::<Vec<_>>()
+            .iter()
+            .rposition(|&c| c == ' ')
+            .map_or(0, |i| i + 1)
     }
 
-    /// `deleteFromCursor(n)`: `n` characters after the cursor, or before it
-    /// when negative.
+    /// `deleteFromCursor`: `n` characters after the cursor (before it when
+    /// negative), or the selection.
     pub fn delete_from_cursor(&mut self, n: i32) {
         self.delete(n, false);
     }
 
+    /// `getNthWordFromPos`.
     fn word_from(&self, n: i32, pos: usize) -> usize {
         let chars: Vec<char> = self.text.chars().collect();
         let mut i = pos;
@@ -973,6 +973,20 @@ impl TextField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_word_at_the_cursor_starts_after_the_last_space() {
+        let mut f = TextField::new(0, 0, 0, 0);
+        f.max_length = 100;
+        f.set_text("/msg Not");
+        assert_eq!(f.word_start(), 5);
+        f.delete_from_cursor(f.word_start() as i32 - f.cursor() as i32);
+        assert_eq!(f.text, "/msg ");
+        f.write("Notch");
+        assert_eq!(f.text, "/msg Notch");
+        f.set_text("abc");
+        assert_eq!(f.word_start(), 0);
+    }
 
     #[test]
     fn button_hit_box_is_half_open() {

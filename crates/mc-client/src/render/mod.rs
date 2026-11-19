@@ -223,6 +223,49 @@ pub fn entity_in_view(frustum: &mc_render::Frustum, e: &Entity) -> bool {
     )
 }
 
+/// `RenderGlobal.countEntitiesRendered` and `countEntitiesTotal`, by the
+/// rules [`build_scene`] draws entities by: the player itself only from
+/// behind or in front, the other players within their range, items and
+/// falling blocks in view, projectiles within their range and in view
+/// (the fishing hook whatever the view).
+pub fn entity_counts(
+    game: &Game,
+    frustum: &mc_render::Frustum,
+    origin: DVec3,
+    third_person: bool,
+) -> (usize, usize) {
+    let in_view = |e: &Entity| entity_in_view(frustum, e);
+    let me = usize::from(third_person && in_view(&game.entity.e));
+    let players = game
+        .players
+        .iter()
+        .filter(|o| {
+            let (dx, dy, dz) = (
+                o.e.pos_x - origin.x,
+                o.e.pos_y - origin.y,
+                o.e.pos_z - origin.z,
+            );
+            let edge = (o.e.width as f64 * 2.0 + o.e.height as f64) / 3.0 * 64.0;
+            dx * dx + dy * dy + dz * dz < edge * edge && in_view(&o.e)
+        })
+        .count();
+    let items = game.items.iter().filter(|i| in_view(&i.e)).count();
+    let falling = game.falling.iter().filter(|f| in_view(&f.e)).count();
+    let projectiles = game
+        .projectiles
+        .iter()
+        .filter(|p| {
+            let e = p.entity();
+            let (dx, dy, dz) = (e.pos_x - origin.x, e.pos_y - origin.y, e.pos_z - origin.z);
+            p.in_render_range(dx * dx + dy * dy + dz * dz)
+                && (matches!(p, Projectile::FishHook(_)) || in_view(e))
+        })
+        .count();
+    let total =
+        1 + game.players.len() + game.items.len() + game.falling.len() + game.projectiles.len();
+    (me + players + items + falling + projectiles, total)
+}
+
 pub fn build_scene(
     game: &Game,
     rc: &mut RenderCtx,

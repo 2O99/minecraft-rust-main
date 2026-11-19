@@ -416,6 +416,7 @@ pub fn build() -> Vec<Module> {
         clock::module(),
         saturation::module(),
         // pack_display::module(),
+        super::motion_blur::module(),
         keymod::module(),
         hit_fix::module(),
         vignette::module(),

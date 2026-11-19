@@ -17,6 +17,7 @@ pub mod hit_color;
 pub mod hud;
 pub mod mods;
 pub mod module;
+pub mod motion_blur;
 pub mod pack_tweaks;
 pub mod particles;
 pub mod perspective;
@@ -443,6 +444,12 @@ impl Cb {
         self.module(mods::PERSPECTIVE)
             .map(perspective::PerspectiveMod::from_module)
             .unwrap_or_default()
+    }
+
+    /// The Motion Blur mod's blur, `None` while it is off.
+    pub fn motion_blur(&self) -> Option<motion_blur::MotionBlur> {
+        self.module(mods::MOTION_BLUR)
+            .and_then(motion_blur::MotionBlur::from_module)
     }
 
     /// The Hit Color mod as the entity renderer reads it.

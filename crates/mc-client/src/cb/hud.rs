@@ -67,6 +67,8 @@ pub struct HudInfo {
     /// The chat draws nothing: the HUD editor's "?" button is under the
     /// mouse (`helpButton.isMouseInside`).
     pub hides_chat: bool,
+    /// `gameSettings.showDebugInfo`: the debug screen (F3) shows.
+    pub show_debug: bool,
 }
 
 impl HudInfo {
@@ -107,9 +109,9 @@ impl Hud<'_, '_, '_> {
 }
 
 /// The mods' part of `renderGameOverlay`: `PreviewDrawEvent` while the
-/// editor is open, then `GuiDrawBypassDebugEvent` and `GuiDrawEvent` (the
-/// port has no debug screen, so "Show HUD while in debug view" never
-/// matters).
+/// editor is open, then `GuiDrawBypassDebugEvent`, and `GuiDrawEvent`
+/// unless the debug screen shows (with "Show HUD while in debug view" off
+/// and no editor open).
 pub fn draw(
     list: &mut DrawList,
     ctx: &mut Ctx,
@@ -150,9 +152,14 @@ pub fn draw(
                 m.with_imp(|imp, m| imp.draw_bypass_debug(m, &mut hud));
             }
         }
-        for &i in &order {
-            if let Some(m) = modules.get_mut(i) {
-                m.with_imp(|imp, m| imp.draw(m, &mut hud));
+        let shows = !info.show_debug
+            || hud.ctx.cb.global.bool(super::global::SHOW_HUD_IN_DEBUG)
+            || info.editor_open;
+        if shows {
+            for &i in &order {
+                if let Some(m) = modules.get_mut(i) {
+                    m.with_imp(|imp, m| imp.draw(m, &mut hud));
+                }
             }
         }
     }

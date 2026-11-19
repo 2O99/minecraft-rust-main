@@ -31,6 +31,7 @@ pub mod render;
 pub mod resource_packs;
 pub mod saves;
 pub mod scoreboard;
+pub mod screenshot;
 pub mod servers;
 pub mod session;
 pub mod settings;
