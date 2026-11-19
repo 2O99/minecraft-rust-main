@@ -7,9 +7,10 @@ use super::widgets::{Button, View, default_background};
 use super::{Action, Ctx, Screen, Ui};
 use mc_render::{DrawList, TextureId};
 
-/// `GlobalSettings.currentMenuSetting` default (1: the 2018 menu, which
-/// draws the spinning logo); the global settings file is not ported.
-const CURRENT_MENU_SETTING: i32 = 1;
+/// `GlobalSettings.currentMenuSetting`: 0 draws the red and white "CB"
+/// above the buttons (the 2017 look, used here), 1 the spinning circle of
+/// the 2018 menu. The global settings file is not ported.
+const CURRENT_MENU_SETTING: i32 = 0;
 
 /// `GuiIngameMenu`.
 pub struct IngameMenu {

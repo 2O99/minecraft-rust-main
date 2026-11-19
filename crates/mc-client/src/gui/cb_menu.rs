@@ -1,13 +1,10 @@
 //! CheatBreaker's title screens: `MainMenuBase` (panorama, top bar,
 //! account, build string) and `MainMenu` (the default style).
 
-use super::elements::{
-    AccountList, AccountRow, Bounds, GradientTextButton, IconButtonElement, TextButtonElement,
-    TextWithShadowButton,
-};
-use super::fade::{ColorFade, Fade, jc};
+use super::elements::{AccountRow, Bounds, TextWithShadowButton};
+use super::fade::Fade;
 use super::panorama::{Panorama, START_ANGLE};
-use super::render_util::{render_icon, rounded_rect};
+use super::render_util::{render_icon, render_icon_rect};
 use super::{Action, Ctx, Key, Screen, Ui};
 use mc_render::{DrawList, TextureId};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -39,6 +36,7 @@ fn color_f(r: f32, g: f32, b: f32, a: f32) -> u32 {
 }
 
 /// `java.awt.Color(r, g, b, a)` with int components.
+#[cfg(test)]
 fn color_i(r: u32, g: u32, b: u32, a: i32) -> u32 {
     (a.clamp(0, 255) as u32) << 24 | r << 16 | g << 8 | b
 }
@@ -51,18 +49,35 @@ pub enum MenuType {
     Vanilla,
 }
 
-/// The parts every CheatBreaker title screen shares.
+/// The height of the top bar, in CheatBreaker units.
+const BAR_H: f32 = 24.0;
+/// The height of a row of the account list.
+const ROW_H: f32 = 22.0;
+/// The top bar's ground, the account's and the list's.
+const BAR: u32 = 0xE62D_2D2D;
+const ACCOUNT: u32 = 0xF226_2626;
+const ACCOUNT_OPEN: u32 = 0xFF1E_1E1E;
+const ROW: u32 = 0xF22D_2D2D;
+const LINK: u32 = 0xFFB9_B9B9;
+
+/// The parts every CheatBreaker title screen shares, as the 2017 menu
+/// draws them: the dark bar with the logo, "OPTIONS", "LANGUAGE", the
+/// account (which opens the list of accounts to switch to) and "EXIT".
 pub struct MainMenuBase {
     panorama: Option<Panorama>,
-    logo: TextureId,
-    exit: IconButtonElement,
-    language: IconButtonElement,
-    accounts: AccountList,
-    buttons: [TextButtonElement; 3],
+    wordmark: TextureId,
+    exit_icon: TextureId,
+    head: TextureId,
+    username: String,
+    rows: Vec<AccountRow>,
+    /// The account list stays open while the pointer is on it.
+    open: bool,
+    options: Bounds,
+    language: Bounds,
+    account: Bounds,
+    exit: Bounds,
     commit: TextWithShadowButton,
     credits: TextWithShadowButton,
-    overlay: ColorFade,
-    name_width: f32,
     /// CheatBreaker units.
     pub width: f32,
     pub height: f32,
@@ -127,23 +142,27 @@ fn account_rows(ctx: &mut Ctx, head: TextureId) -> Vec<AccountRow> {
 /// The last row of the account list.
 const ADD_ACCOUNT: &str = "+ Microsoft account";
 
+/// Where row `i` of the account list goes, under the account's box.
+fn row_bounds(account: Bounds, i: usize) -> Bounds {
+    Bounds::new(account.x, BAR_H + i as f32 * ROW_H, account.w, ROW_H)
+}
+
 impl MainMenuBase {
     pub fn new() -> Self {
         MainMenuBase {
             panorama: None,
-            logo: TextureId::WHITE,
-            exit: IconButtonElement::new(4.0, TextureId::WHITE),
-            language: IconButtonElement::new(6.0, TextureId::WHITE),
-            accounts: AccountList::new("", TextureId::WHITE),
-            buttons: [
-                TextButtonElement::new("OPTIONS"),
-                TextButtonElement::new("CHANGELOG"),
-                TextButtonElement::new("COSMETICS"),
-            ],
+            wordmark: TextureId::WHITE,
+            exit_icon: TextureId::WHITE,
+            head: TextureId::WHITE,
+            username: String::new(),
+            rows: Vec::new(),
+            open: false,
+            options: Bounds::default(),
+            language: Bounds::default(),
+            account: Bounds::default(),
+            exit: Bounds::default(),
             commit: TextWithShadowButton::new(&build_info()),
             credits: TextWithShadowButton::new(COPYRIGHT),
-            overlay: ColorFade::new(0x0F00_0000, jc(-16777216)),
-            name_width: 0.0,
             width: 0.0,
             height: 0.0,
             scaled: (0.0, 0.0),
@@ -168,33 +187,30 @@ impl MainMenuBase {
         if self.panorama.is_none() {
             self.panorama = Some(Panorama::cheatbreaker(ctx));
         }
-        self.logo = ctx.texture("minecraft/client/logo_42.png");
-        self.exit.icon = ctx.texture("minecraft/client/icons/delete-64.png");
-        self.language.icon = ctx.texture("minecraft/client/icons/globe-24.png");
-        let head = ctx.texture("minecraft/client/defaults/steve.png");
-        self.accounts.username = ctx.session.username.clone();
-        self.accounts.head = head;
-        self.accounts.rows = account_rows(ctx, head);
-        // sessionNameWidth: the widest of the session's and the accounts'
-        // names.
-        let font = &ctx.fonts.roboto_regular_13;
-        self.name_width =
-            self.accounts
-                .rows
-                .iter()
-                .map(|r| font.string_width(&r.display_name))
-                .fold(font.string_width(&ctx.session.username), i32::max) as f32;
+        self.wordmark = ctx.texture("minecraft/client/logo_white.png");
+        self.exit_icon = ctx.texture("minecraft/client/icons/exit-64.png");
+        self.head = ctx.texture("minecraft/client/defaults/steve.png");
+        self.username = ctx.session.username.clone();
+        self.rows = account_rows(ctx, self.head);
 
-        let bold = &ctx.fonts.roboto_bold_14;
-        let mut x = 0.0;
-        for b in &mut self.buttons {
-            let w = bold.string_width(&b.text) as f32;
-            b.bounds = Bounds::new(124.0 + x, 6.0, w * 1.14, 20.0);
-            x += w + 12.0;
-        }
         let (w, h) = (self.width, self.height);
-        self.exit.bounds = Bounds::new(w - 30.0, 7.0, 23.0, 17.0);
-        self.language.bounds = Bounds::new(w / 2.0 - 13.0, h - 17.0, 26.0, 18.0);
+        let link = &ctx.fonts.ubuntu_medium_14;
+        let ow = link.string_width("OPTIONS") as f32;
+        let lw = link.string_width("LANGUAGE") as f32;
+        self.options = Bounds::new(46.0, 0.0, ow + 12.0, BAR_H);
+        self.language = Bounds::new(46.0 + ow + 12.0 + 6.0, 0.0, lw + 12.0, BAR_H);
+        let ew = link.string_width("EXIT") as f32;
+        self.exit = Bounds::new(w - ew - 30.0, 0.0, ew + 26.0, BAR_H);
+        // As wide as a fifth of the screen, or the widest name.
+        let font = &ctx.fonts.roboto_regular_13;
+        let widest = self
+            .rows
+            .iter()
+            .map(|r| font.string_width(&r.display_name))
+            .fold(font.string_width(&self.username), i32::max) as f32;
+        let aw = (w * 0.2).max(widest + 50.0);
+        self.account = Bounds::new(self.exit.x - 16.0 - aw, 0.0, aw, BAR_H);
+
         let play = &ctx.fonts.play_regular_18;
         self.commit.bounds = Bounds::new(
             5.0,
@@ -204,9 +220,6 @@ impl MainMenuBase {
         );
         let cw = play.string_width(COPYRIGHT) as f32;
         self.credits.bounds = Bounds::new(w - cw - 5.0, h - 14.0, cw, 18.0);
-        let aw = AccountList::width_for(self.name_width);
-        self.accounts
-            .set_bounds(Bounds::new(w - 35.0 - aw, 7.0, aw, 17.0));
     }
 
     pub fn tick(&mut self) {
@@ -228,76 +241,112 @@ impl MainMenuBase {
         list
     }
 
-    /// `MainMenuBase.drawMenu`.
+    /// Whether the pointer is on the account or on its open list.
+    fn over_accounts(&self, mx: f32, my: f32) -> bool {
+        let list = Bounds::new(
+            self.account.x,
+            0.0,
+            self.account.w,
+            BAR_H + self.rows.len() as f32 * ROW_H,
+        );
+        self.account.contains(mx, my) || (self.open && list.contains(mx, my))
+    }
+
+    /// The bar, the account list and the strings at the bottom.
     pub fn draw_menu(&mut self, l: &mut DrawList, ctx: &Ctx, mx: f32, my: f32) {
-        let (w, h, now, fonts) = (self.width, self.height, ctx.now, ctx.fonts);
-        l.gradient_rect(0.0, 0.0, w, h, 0x5FFF_FFFF, 0x2FFF_FFFF);
-        l.gradient_rect(0.0, 0.0, w, 160.0, jc(-553648128), 0);
-        let over_logo = mx < self.buttons[0].bounds.x && my < 30.0;
-        let c = self.overlay.color(now, over_logo);
-        fonts
-            .roboto_regular_24
-            .draw(l, "CheatBreaker", 37.0, 9.0, c);
+        let (w, now, fonts) = (self.width, ctx.now, ctx.fonts);
+        self.open = self.over_accounts(mx, my);
+
+        l.rect(0.0, 0.0, w, BAR_H, BAR);
         l.set_color(1.0, 1.0, 1.0, 1.0);
-        render_icon(l, self.logo, 10.0, 8.0, 6.0);
-        fonts
-            .roboto_regular_24
-            .draw(l, "CheatBreaker", 36.0, 8.0, jc(-1));
-        self.exit.draw(l, now, mx, my, true);
-        self.language.draw(l, now, mx, my, true);
-        // `(int)(scaleFactor * getScaleFactor())` pixels a unit.
-        let pixels = (ctx.resolution().scale_factor as f32 * self.scale) as i32 as f32;
-        self.accounts
-            .draw(l, fonts, now, mx, my, true, pixels, h, ctx.display.1);
-        for b in &mut self.buttons {
-            b.draw(l, fonts, now, mx, my, true);
+        let lh = 13.0;
+        render_icon_rect(l, self.wordmark, 9.0, (BAR_H - lh) / 2.0, lh * 600.0 / 356.0, lh);
+
+        let link = &fonts.ubuntu_medium_14;
+        let ty = (BAR_H - link.height() as f32) / 2.0 - 1.0;
+        for (b, text) in [(self.options, "OPTIONS"), (self.language, "LANGUAGE")] {
+            let c = if b.contains(mx, my) { 0xFFFF_FFFF } else { LINK };
+            link.draw(l, text, b.x + 6.0, ty, c);
+        }
+        let over_exit = self.exit.contains(mx, my);
+        let c = if over_exit { 0xFFFF_FFFF } else { LINK };
+        link.draw(l, "EXIT", self.exit.x, ty, c);
+        l.set_color(1.0, 1.0, 1.0, if over_exit { 1.0 } else { 0.72 });
+        render_icon(l, self.exit_icon, 6.0, self.exit.x + self.exit.w - 13.0, BAR_H / 2.0 - 6.0);
+        l.set_color(1.0, 1.0, 1.0, 1.0);
+
+        // The account playing, and the others under it while open.
+        let a = self.account;
+        l.rect(a.x, 0.0, a.x + a.w, BAR_H, if self.open { ACCOUNT_OPEN } else { ACCOUNT });
+        let name_font = &fonts.roboto_regular_13;
+        let ny = (BAR_H - name_font.height() as f32) / 2.0 - 1.0;
+        render_icon(l, self.head, 6.0, a.x + 12.0, BAR_H / 2.0 - 6.0);
+        name_font.draw_centered(l, &self.username, a.x + 12.0 + (a.w - 12.0) / 2.0, ny, 0xFFFF_FFFF);
+        if self.open {
+            let playing = ctx.session.profile_id();
+            for (i, row) in self.rows.iter().enumerate() {
+                let r = row_bounds(a, i);
+                let hovered = r.contains(mx, my);
+                l.rect(r.x, r.y, r.x + r.w, r.y + r.h, if hovered { ACCOUNT_OPEN } else { ROW });
+                let current = row.uuid.is_some() && row.uuid == playing;
+                if current {
+                    l.rect(r.x, r.y, r.x + 1.5, r.y + r.h, ACCENT_RED);
+                }
+                l.set_color(1.0, 1.0, 1.0, 1.0);
+                if row.uuid.is_some() {
+                    render_icon(l, row.head, 6.0, r.x + 12.0, r.y + r.h / 2.0 - 6.0);
+                }
+                let ink = if hovered || current { 0xFFFF_FFFF } else { 0xFFC8_C8C8 };
+                name_font.draw_centered(
+                    l,
+                    &row.display_name,
+                    r.x + 12.0 + (r.w - 12.0) / 2.0,
+                    r.y + (r.h - name_font.height() as f32) / 2.0 - 1.0,
+                    ink,
+                );
+            }
         }
         self.commit.draw(l, fonts, now, mx, my, true);
         self.credits.draw(l, fonts, now, mx, my, true);
     }
 
     /// `MainMenuBase.mouseClicked`.
-    pub fn click(&mut self, ctx: &mut Ctx, mx: f32, my: f32, is_main_menu: bool) -> BaseClick {
-        if let Some(i) = self.accounts.clicked(mx, my) {
-            ctx.play("gui.button.press");
-            let row = &self.accounts.rows[i];
-            let Some(uuid) = row.uuid.as_deref() else {
-                return BaseClick::SignIn(None);
-            };
-            // writeStringToBuffer: the account already playing stays.
-            if ctx.session.profile_id().as_deref() == Some(uuid) {
-                return BaseClick::Nothing;
-            }
-            let store = ctx.accounts.lock().unwrap_or_else(|e| e.into_inner());
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as i64);
-            return match store.get(uuid) {
-                // A run-out token is renewed when a server asks for it.
-                Some(a) if !a.needs_renewal(now) || a.can_renew() => {
-                    BaseClick::SwitchAccount(a.session())
+    pub fn click(&mut self, ctx: &mut Ctx, mx: f32, my: f32, _is_main_menu: bool) -> BaseClick {
+        if self.open {
+            let account = self.account;
+            if let Some(i) = (0..self.rows.len()).find(|&i| row_bounds(account, i).contains(mx, my)) {
+                ctx.play("gui.button.press");
+                let row = &self.rows[i];
+                let Some(uuid) = row.uuid.as_deref() else {
+                    return BaseClick::SignIn(None);
+                };
+                // writeStringToBuffer: the account already playing stays.
+                if ctx.session.profile_id().as_deref() == Some(uuid) {
+                    return BaseClick::Nothing;
                 }
-                _ => BaseClick::SignIn(Some(row.display_name.clone())),
-            };
+                let store = ctx.accounts.lock().unwrap_or_else(|e| e.into_inner());
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as i64);
+                return match store.get(uuid) {
+                    // A run-out token is renewed when a server asks for it.
+                    Some(a) if !a.needs_renewal(now) || a.can_renew() => {
+                        BaseClick::SwitchAccount(a.session())
+                    }
+                    _ => BaseClick::SignIn(Some(row.display_name.clone())),
+                };
+            }
         }
-        let hit = if self.exit.bounds.contains(mx, my) {
+        let hit = if self.exit.contains(mx, my) {
             BaseClick::Quit
-        } else if self.buttons[0].bounds.contains(mx, my) {
+        } else if self.options.contains(mx, my) {
             BaseClick::Options
-        } else if self.language.bounds.contains(mx, my) {
+        } else if self.language.contains(mx, my) {
             BaseClick::Language
-        } else if self.buttons[2].bounds.contains(mx, my) {
-            BaseClick::Cosmetics
         } else if self.commit.bounds.contains(mx, my) {
             BaseClick::Build
         } else if self.credits.bounds.contains(mx, my) {
             BaseClick::Credits
-        } else if self.buttons[1].bounds.contains(mx, my) {
-            BaseClick::Changelog
-        } else if (8.0..=26.0).contains(&mx) && (6.0..=26.0).contains(&my) {
-            BaseClick::SwitchMenu
-        } else if mx < self.buttons[0].bounds.x && my < 30.0 && !is_main_menu {
-            BaseClick::MainMenu
         } else {
             return BaseClick::Nothing;
         };
@@ -312,6 +361,9 @@ impl MainMenuBase {
         }
     }
 }
+
+/// CheatBreaker's red, for the account playing.
+const ACCENT_RED: u32 = 0xFFE3_241F;
 
 impl Default for MainMenuBase {
     fn default() -> Self {
@@ -359,15 +411,32 @@ pub fn menu(t: MenuType) -> Option<Box<dyn Screen>> {
     }
 }
 
-/// `MainMenu`: the default CheatBreaker title screen.
+/// A dark button of the panel in the middle.
+struct PanelButton {
+    text: &'static str,
+    bounds: Bounds,
+}
+
+impl PanelButton {
+    fn draw(&self, l: &mut DrawList, fonts: &super::Fonts, mx: f32, my: f32) {
+        let b = self.bounds;
+        let over = b.contains(mx, my);
+        l.rect(b.x, b.y, b.x + b.w, b.y + b.h, if over { 0xFF3A_3A3A } else { 0xFF2B_2B2B });
+        let f = &fonts.ubuntu_medium_14;
+        let ink = if over { 0xFFFF_FFFF } else { 0xFFD2_D2D2 };
+        f.draw_centered(l, self.text, b.x + b.w / 2.0, b.y + (b.h - f.height() as f32) / 2.0 - 1.0, ink);
+    }
+}
+
+/// The CheatBreaker title screen, as in 2017: a light panel in the middle
+/// with the logo in its ring, "Singleplayer" and "Multiplayer".
 pub struct MainMenu {
     base: MainMenuBase,
-    outer_logo: TextureId,
-    inner_logo: TextureId,
-    singleplayer: GradientTextButton,
-    multiplayer: GradientTextButton,
-    logo_move_up: Fade,
-    outer_rotation: Fade,
+    logo: TextureId,
+    panel: Bounds,
+    singleplayer: PanelButton,
+    multiplayer: PanelButton,
+    /// The white the loading screen ends on, fading out.
     background_fade: Fade,
 }
 
@@ -375,35 +444,23 @@ impl MainMenu {
     pub fn new() -> Self {
         MainMenu {
             base: MainMenuBase::new(),
-            outer_logo: TextureId::WHITE,
-            inner_logo: TextureId::WHITE,
-            singleplayer: GradientTextButton::new("SINGLEPLAYER"),
-            multiplayer: GradientTextButton::new("MULTIPLAYER"),
-            logo_move_up: Fade::min_max(750),
-            outer_rotation: Fade::cosine(4000),
+            logo: TextureId::WHITE,
+            panel: Bounds::default(),
+            singleplayer: PanelButton {
+                text: "Singleplayer",
+                bounds: Bounds::default(),
+            },
+            multiplayer: PanelButton {
+                text: "Multiplayer",
+                bounds: Bounds::default(),
+            },
             background_fade: Fade::min_max(400),
         }
     }
 
-    /// `isFromLoadingScreen`: the first main menu after start-up plays the
-    /// logo transition.
+    /// The first main menu after start-up fades in from white.
     fn is_from_loading_screen(&self) -> bool {
         MENU_COUNTER.load(Ordering::Relaxed) == 1
-    }
-
-    fn draw_logo(&mut self, l: &mut DrawList, now: i64, x: f32, y: f32, mover: f32) {
-        let size = 27.0;
-        let x2 = x / 2.0 - size;
-        let y2 = y / 2.0 - size - 35.0 * mover;
-        l.push();
-        l.set_color(1.0, 1.0, 1.0, 1.0);
-        l.translate(x2, y2, 1.0);
-        l.translate(size, size, size);
-        l.rotate(180.0 * self.outer_rotation.amount(now), 0.0, 0.0, 1.0);
-        l.translate(-size, -size, -size);
-        render_icon(l, self.outer_logo, size, 0.0, 0.0);
-        l.pop();
-        render_icon(l, self.inner_logo, size, x2, y2);
     }
 }
 
@@ -416,25 +473,22 @@ impl Default for MainMenu {
 impl Screen for MainMenu {
     fn init(&mut self, ctx: &mut Ctx) {
         self.base.init(ctx);
-        self.outer_logo = ctx.texture("minecraft/client/logo_255_outer.png");
-        self.inner_logo = ctx.texture("minecraft/client/logo_108_inner.png");
+        self.logo = ctx.texture("minecraft/client/logo_redblack_circle.png");
         let (w, h) = (self.base.width, self.base.height);
-        self.singleplayer.bounds = Bounds::new(w / 2.0 - 50.0, h / 2.0 + 5.0, 100.0, 12.0);
-        self.multiplayer.bounds = Bounds::new(w / 2.0 - 50.0, h / 2.0 + 24.0, 100.0, 12.0);
+        let pw = (w * 0.227).max(130.0);
+        self.panel = Bounds::new(w / 2.0 - pw / 2.0, h * 0.193, pw, h * 0.42);
+        let bw = pw - 14.0;
+        let bh = h * 0.066;
+        let x = w / 2.0 - bw / 2.0;
+        self.singleplayer.bounds = Bounds::new(x, h * 0.4475, bw, bh);
+        self.multiplayer.bounds = Bounds::new(x, h * 0.4475 + bh + h * 0.011, bw, bh);
         MENU_COUNTER.fetch_add(1, Ordering::Relaxed);
     }
 
     fn tick(&mut self, ctx: &mut Ctx) {
         self.base.tick();
-        let now = ctx.now;
-        let from = self.is_from_loading_screen();
-        if from && !self.logo_move_up.started() {
-            self.logo_move_up.start(now);
-        }
-        if !((from && !self.logo_move_up.is_over(now)) || self.outer_rotation.started()) {
-            self.background_fade.start(now);
-            self.outer_rotation.start(now);
-            self.outer_rotation.set_looping();
+        if !self.background_fade.started() {
+            self.background_fade.start(ctx.now);
         }
     }
 
@@ -443,51 +497,26 @@ impl Screen for MainMenu {
         let mut l = self.base.begin(ui);
         let ctx = &*ui.ctx;
         let now = ctx.now;
-        self.base.draw_menu(&mut l, ctx, mx, my);
-        l.set_color(1.0, 1.0, 1.0, 1.0);
-        self.singleplayer.draw(&mut l, ctx.fonts, now, mx, my, true);
-        self.multiplayer.draw(&mut l, ctx.fonts, now, mx, my, true);
         let (w, h) = (self.base.width, self.base.height);
-        let sp = self.singleplayer.bounds;
-        let mp = self.multiplayer.bounds;
-        l.rect(
-            sp.x - 20.0,
-            h / 2.0 - 80.0,
-            sp.x + sp.w + 20.0,
-            mp.y + mp.h + 14.0,
-            0x2F00_0000,
-        );
-        let from = self.is_from_loading_screen();
-        let f3 = if from {
-            self.logo_move_up.amount(now)
-        } else {
-            1.0
-        };
-        if from {
+
+        // The panel: a light frame and a lighter, see-through inside.
+        let p = self.panel;
+        l.rect(p.x - 1.5, p.y - 1.5, p.x + p.w + 1.5, p.y + p.h + 1.5, 0xB4D0_D0D0);
+        l.rect(p.x, p.y, p.x + p.w, p.y + p.h, 0xC8E8_E8E8);
+        let d = h * 0.146;
+        l.set_color(1.0, 1.0, 1.0, 1.0);
+        render_icon_rect(&mut l, self.logo, w / 2.0 - d / 2.0, p.y + h * 0.045, d, d);
+        self.singleplayer.draw(&mut l, ctx.fonts, mx, my);
+        self.multiplayer.draw(&mut l, ctx.fonts, mx, my);
+
+        // Drawn last, so the account list opens over the panel.
+        self.base.draw_menu(&mut l, ctx, mx, my);
+        if self.is_from_loading_screen() {
             let a = 1.0 - self.background_fade.amount(now);
-            l.rect(0.0, 0.0, w, h, color_f(1.0, 1.0, 1.0, a));
+            if a > 0.0 {
+                l.rect(0.0, 0.0, w, h, color_f(1.0, 1.0, 1.0, a));
+            }
         }
-        self.draw_logo(&mut l, now, w, h, f3);
-        let f5 = w / 2.0 - 80.0;
-        let f6 = h - 40.0;
-        let a = (255.0 * (1.0 - f3.min(0.984))) as i32;
-        ctx.fonts.ubuntu_medium_14.draw_centered(
-            &mut l,
-            "finished",
-            w / 2.0,
-            f6 - 11.0,
-            color_i(208, 208, 208, a),
-        );
-        let a = (255.0 * (1.0 - f3)) as i32;
-        rounded_rect(
-            &mut l,
-            f5 as f64,
-            f6 as f64,
-            (f5 + 160.0) as f64,
-            (f6 + 10.0) as f64,
-            8.0,
-            color_i(218, 66, 83, a),
-        );
         l.pop();
         merge(&mut ui.list, l);
     }
@@ -497,6 +526,10 @@ impl Screen for MainMenu {
         let click = self.base.click(ctx, mx, my, true);
         if !matches!(click, BaseClick::Nothing) {
             return base_action(click);
+        }
+        // The open account list covers the panel.
+        if self.base.open {
+            return Action::None;
         }
         if self.singleplayer.bounds.contains(mx, my) {
             ctx.play("gui.button.press");
