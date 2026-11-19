@@ -341,11 +341,14 @@ fn backend_order() -> Vec<wgpu::Backends> {
 }
 
 /// The present mode for `Display.setVSyncEnabled(vsync)`: with VSync off the
-/// frame rate is not tied to the display (`Immediate`, or `Mailbox` where
-/// tearing is unavailable); `Fifo` is always supported.
+/// frame rate is not tied to the display. `Mailbox` first: frames still
+/// render as fast as they come, but the display (and a recorder capturing
+/// it, such as OBS's game capture) only ever gets whole ones; `Immediate`
+/// swaps mid-scanout, which at thousands of frames a second tears every
+/// recorded frame. `Fifo` is always supported.
 fn present_mode(supported: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
     if !vsync {
-        for mode in [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox] {
+        for mode in [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate] {
             if supported.contains(&mode) {
                 return mode;
             }
@@ -629,6 +632,11 @@ impl<'window> Renderer<'window> {
             self.config.present_mode = mode;
             self.surface.configure(&self.device, &self.config);
         }
+    }
+
+    /// The present mode in use, for the log.
+    pub fn present_mode(&self) -> wgpu::PresentMode {
+        self.config.present_mode
     }
 
     /// Whether frames wait for the display's vertical sync.
@@ -1408,5 +1416,19 @@ mod shader_tests {
         )
         .validate(&module)
         .expect("WGSL validates");
+    }
+}
+
+#[cfg(test)]
+mod present_mode_tests {
+    use super::present_mode;
+    use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+
+    #[test]
+    fn whole_frames_first_with_vsync_off() {
+        assert_eq!(present_mode(&[Fifo, Immediate, Mailbox], false), Mailbox);
+        assert_eq!(present_mode(&[Fifo, Immediate], false), Immediate);
+        assert_eq!(present_mode(&[Fifo], false), Fifo);
+        assert_eq!(present_mode(&[Fifo, Immediate, Mailbox], true), Fifo);
     }
 }

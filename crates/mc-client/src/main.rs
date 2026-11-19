@@ -4329,10 +4329,11 @@ impl ApplicationHandler for App {
         ))
         .expect("failed to initialise the renderer");
         println!(
-            "display: {:?} on {}, vsync {}, frame limit {}",
+            "display: {:?} on {}, vsync {} ({:?}), frame limit {}",
             renderer.adapter_info.backend,
             renderer.adapter_info.name,
             if renderer.vsync() { "on" } else { "off" },
+            renderer.present_mode(),
             match self.settings.max_fps {
                 l if l >= FRAMERATE_MAX => "unlimited".to_string(),
                 l => format!("{l} fps"),
