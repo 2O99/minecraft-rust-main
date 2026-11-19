@@ -80,6 +80,22 @@ pub struct Words {
     pub session_expired: &'static str,
     pub version_line: &'static str,
     pub no_files: &'static str,
+    /// The main screen's tab.
+    pub home: &'static str,
+    pub launch: &'static str,
+    pub news_title: &'static str,
+    pub news_body: &'static str,
+    pub news_by: &'static str,
+    /// The side panel: this PC and the account.
+    pub your_pc: &'static str,
+    pub account_label: &'static str,
+    pub not_signed_in: &'static str,
+    pub cpu_label: &'static str,
+    pub profile_label: &'static str,
+    pub not_affiliated: &'static str,
+    pub quick_links: &'static str,
+    pub switch_account: &'static str,
+    pub news_points: &'static [&'static str],
 }
 
 pub static PT: Words = Words {
@@ -160,6 +176,25 @@ pub static PT: Words = Words {
     session_expired: "A sua sessão expirou. Entre de novo.",
     version_line: "Launcher {} · Minecraft 1.7.10",
     no_files: "Este launcher não tem os arquivos do jogo.",
+    home: "Início",
+    launch: "Jogar",
+    news_title: "CheatBreaker 1.7.10",
+    news_body: "O cliente de PvP do 1.7.10, agora nativo e bem mais rápido. Esta versão traz:",
+    news_by: "CheatBreaker",
+    your_pc: "Seu PC",
+    account_label: "Conta",
+    not_signed_in: "Ninguém conectado.",
+    cpu_label: "Processador",
+    profile_label: "Otimização de CPU",
+    not_affiliated: "Não afiliado à Mojang AB.",
+    quick_links: "Links rápidos",
+    switch_account: "Trocar conta",
+    news_points: &[
+        "Keymod, Hit Fix, Vignette e Time Changer do 600 Client.",
+        "Zoom do OptiFine e opções de FPS Boost.",
+        "F3 mostra o processador e a placa de vídeo.",
+        "Botões no chão e no teto, como no 1.8.",
+    ],
 };
 
 pub static EN: Words = Words {
@@ -240,6 +275,25 @@ pub static EN: Words = Words {
     session_expired: "Your sign-in has run out. Sign in again.",
     version_line: "Launcher {} · Minecraft 1.7.10",
     no_files: "This launcher does not carry the game's files.",
+    home: "Home",
+    launch: "Launch",
+    news_title: "CheatBreaker 1.7.10",
+    news_body: "The 1.7.10 PvP client, now native and much faster. This version brings:",
+    news_by: "CheatBreaker",
+    your_pc: "Your PC",
+    account_label: "Account",
+    not_signed_in: "Nobody is signed in.",
+    cpu_label: "Processor",
+    profile_label: "CPU Optimization",
+    not_affiliated: "Not affiliated with Mojang AB.",
+    quick_links: "Quick Links",
+    switch_account: "Switch Account",
+    news_points: &[
+        "Keymod, Hit Fix, Vignette and Time Changer from 600 Client.",
+        "OptiFine zoom and FPS Boost options.",
+        "F3 shows the processor and the graphics card.",
+        "Buttons on the floor and the ceiling, as in 1.8.",
+    ],
 };
 
 /// Portuguese for a Portuguese-speaking user, English otherwise.

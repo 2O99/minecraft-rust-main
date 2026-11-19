@@ -401,8 +401,9 @@ fn pressure_plate_bounds(pressed: bool) -> Bounds {
     }
 }
 
-/// `BlockButton.func_150043_b`. Nothing is assigned for facings outside
-/// 1..=4, which no button has; the constructor's bounds stand in.
+/// `BlockButton.func_150043_b`, with 600 Client's floor (5) and ceiling (0)
+/// buttons. Nothing is assigned for facings 6 and 7, which no button has;
+/// the constructor's bounds stand in.
 fn button_bounds(meta: i32) -> Bounds {
     let facing = meta & 7;
     let pressed = (meta & 8) > 0;
@@ -413,7 +414,11 @@ fn button_bounds(meta: i32) -> Bounds {
     if pressed {
         depth = 0.0625;
     }
-    if facing == 1 {
+    if facing == 5 {
+        set_block_bounds(0.3125, 0.0, 0.375, 0.6875, depth, 0.625)
+    } else if facing == 0 {
+        set_block_bounds(0.3125, 1.0 - depth, 0.375, 0.6875, 1.0, 0.625)
+    } else if facing == 1 {
         set_block_bounds(0.0, min_y, 0.5 - half_width, depth, max_y, 0.5 + half_width)
     } else if facing == 2 {
         set_block_bounds(
@@ -4016,7 +4021,9 @@ mod tests {
     #[test]
     fn agrees_with_the_java_classes() {
         let mut rng = JavaRandom::new(0x53_4841_5045);
-        assert_eq!(digest_blocks(&mut rng), 0x595c_caa7_615b_57b8, "blocks");
+        // Differs from vanilla 1.7.10 (0x595c_caa7_615b_57b8) by the 600 Client
+        // floor (5) and ceiling (0) button bounds.
+        assert_eq!(digest_blocks(&mut rng), 0x2a1b_c952_6ab7_c994, "blocks");
         assert_eq!(
             digest_ray_traces(&mut rng),
             0xdeac_145d_0d13_a5c3,
@@ -4034,7 +4041,8 @@ mod tests {
         );
         assert_eq!(
             digest_moving_pistons(&mut rng),
-            0xcf43_b5a0_f591_1413,
+            // Vanilla: 0xcf43_b5a0_f591_1413; moving floor/ceiling buttons differ.
+            0xb2e3_0d9b_8591_1413,
             "BlockPistonMoving"
         );
     }

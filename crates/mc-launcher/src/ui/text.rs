@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 /// The faces the launcher uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[allow(dead_code)] // Title and Light: loaded, not used by the current screens.
 pub enum Face {
     /// Raleway Black, for the title.
     Title,

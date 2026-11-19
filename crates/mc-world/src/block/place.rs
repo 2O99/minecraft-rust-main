@@ -959,7 +959,17 @@ fn can_place_block_on_side_def(
 ) -> bool {
     let normal = |dx: i32, dy: i32, dz: i32| is_block_normal_cube(w, x + dx, y + dy, z + dz);
     match block.class {
-        "BlockButtonStone" | "BlockButtonWood" | "BlockTripWireHook" => match side {
+        // 600 Client's floor and ceiling buttons, as 1.8 places them.
+        "BlockButtonStone" | "BlockButtonWood" => match side {
+            0 => normal(0, 1, 0),
+            1 => does_block_have_solid_top_surface(w, x, y - 1, z),
+            2 => normal(0, 0, 1),
+            3 => normal(0, 0, -1),
+            4 => normal(1, 0, 0),
+            5 => normal(-1, 0, 0),
+            _ => false,
+        },
+        "BlockTripWireHook" => match side {
             2 => normal(0, 0, 1),
             3 => normal(0, 0, -1),
             4 => normal(1, 0, 0),
@@ -1583,6 +1593,13 @@ fn on_block_placed(
         // replaced: BlockButton reads the world, not its argument.
         "BlockButtonStone" | "BlockButtonWood" => {
             let pressed = meta_at(w, x, y, z) & 8;
+            // 600 Client: on the floor 5, on the ceiling 0, unpressed.
+            if side == 1 && does_block_have_solid_top_surface(w, x, y - 1, z) {
+                return 5;
+            }
+            if side == 0 && normal(0, 1, 0) {
+                return 0;
+            }
             let facing = if side == 2 && normal(0, 0, 1) {
                 4
             } else if side == 3 && normal(0, 0, -1) {
@@ -3151,6 +3168,10 @@ pub fn on_neighbor_change(w: &impl BlockAccess, x: i32, y: i32, z: i32) -> Neigh
                 };
             drop_unless(supported)
         }
+        "BlockButtonStone" | "BlockButtonWood" if meta & 7 == 5 => {
+            drop_unless(solid_top(0, -1, 0))
+        }
+        "BlockButtonStone" | "BlockButtonWood" if meta & 7 == 0 => drop_unless(normal(0, 1, 0)),
         "BlockButtonStone" | "BlockButtonWood" => {
             let supported = normal_cube_beside(w, x, y, z)
                 && match meta & 7 {
@@ -4055,7 +4076,8 @@ mod tests {
         assert_eq!(placed(at(lever, 3, 0.0)), change(0, 64, 1, "lever", 3));
         assert_eq!(placed(at(lever, 4, 0.0)), change(-1, 64, 0, "lever", 2));
         assert_eq!(placed(at(lever, 5, 0.0)), change(1, 64, 0, "lever", 1));
-        // Buttons only go on sides.
+        // Buttons go on sides and (600 Client, as in 1.8) on the floor and
+        // the ceiling.
         let button = block("stone_button");
         assert_eq!(
             placed(at(button, 2, 0.0)),
@@ -4065,8 +4087,14 @@ mod tests {
             placed(at(button, 5, 0.0)),
             change(1, 64, 0, "stone_button", 1)
         );
-        assert_eq!(at(button, 1, 0.0), None);
-        assert_eq!(at(button, 0, 0.0), None);
+        assert_eq!(
+            placed(at(button, 1, 0.0)),
+            change(0, 65, 0, "stone_button", 5)
+        );
+        assert_eq!(
+            placed(at(button, 0, 0.0)),
+            change(0, 63, 0, "stone_button", 0)
+        );
         assert_eq!(
             placed(at(block("wooden_button"), 3, 0.0)),
             change(0, 64, 1, "wooden_button", 3)

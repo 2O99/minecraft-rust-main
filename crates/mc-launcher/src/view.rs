@@ -16,13 +16,12 @@ use std::collections::HashMap;
 
 pub const W: f32 = 960.0;
 pub const H: f32 = 600.0;
-const TITLE_H: f32 = 44.0;
-const BOTTOM_H: f32 = 56.0;
+const TITLE_H: f32 = 72.0;
+const BOTTOM_H: f32 = 38.0;
 
 pub const ACCENT: Color = Color::rgb(0xE3242B);
 const ACCENT_HI: Color = Color::rgb(0xF0343B);
 const ACCENT_LO: Color = Color::rgb(0xC21C22);
-const BG: Color = Color::rgb(0x0B0B0F);
 const PANEL: Color = Color::rgb(0x141419);
 const TEXT: Color = Color::WHITE;
 const TEXT2: Color = Color::rgba(0xFFFFFF, 158);
@@ -197,37 +196,39 @@ pub struct Art {
 
 /// The pictures at the window's scale, and its background.
 pub struct Images {
+    /// The whole window before anything is drawn on it: the top bar, the
+    /// banner with the picture, the light page and the footer.
     pub background: Vec<u32>,
     pub logo: Img,
-    pub mark: Img,
     pub cog: Img,
     pub folder: Img,
     pub face: Img,
+}
+
+/// The size of the face in the top bar, in whole blocks of 5.
+fn face_px(s: f32) -> u32 {
+    ((5.0 * s).round().max(1.0) as u32) * 8
 }
 
 impl Images {
     pub fn new(art: &Art, face: Option<&RgbaImage>, w: usize, h: usize, s: f32) -> Images {
         let px = |v: f32| (v * s).round().max(1.0) as u32;
         let face = face.unwrap_or(&art.steve);
-        // Whole blocks of the 8 × 8 face.
-        let face_px = ((5.0 * s).round().max(1.0) as u32) * 8;
         Images {
             background: background(&art.background, w, h, s),
-            logo: Img::scaled(&art.logo, px(76.0), px(76.0)),
-            mark: Img::scaled(&art.logo, px(20.0), px(20.0)),
-            cog: Img::scaled(&art.cog, px(16.0), px(16.0)),
-            folder: Img::scaled(&art.folder, px(16.0), px(16.0)),
-            face: Img::blocky(face, face_px, face_px),
+            logo: Img::scaled(&art.logo, px(48.0), px(48.0)),
+            cog: Img::scaled(&art.cog, px(22.0), px(22.0)),
+            folder: Img::scaled(&art.folder, px(22.0), px(22.0)),
+            face: Img::blocky(face, face_px(s), face_px(s)),
         }
     }
 
     pub fn set_face(&mut self, art: &Art, face: Option<&RgbaImage>, s: f32) {
-        let face_px = ((5.0 * s).round().max(1.0) as u32) * 8;
-        self.face = Img::blocky(face.unwrap_or(&art.steve), face_px, face_px);
+        self.face = Img::blocky(face.unwrap_or(&art.steve), face_px(s), face_px(s));
     }
 }
 
-/// A small hash of a pixel's place, for dithering the dark gradients.
+/// A small hash of a pixel's place, for dithering the gradients.
 fn noise(x: usize, y: usize) -> f32 {
     let mut n = (x as u32)
         .wrapping_mul(374_761_393)
@@ -237,79 +238,55 @@ fn noise(x: usize, y: usize) -> f32 {
 }
 
 /// The point of the background picture (fractions of its width and height)
-/// that matters most, the face in it: it is kept clear of the text.
+/// that matters most, the face in it: it stays in view when cropped.
 const FOCUS: (f32, f32) = (0.43, 0.37);
-/// Where across the window [`FOCUS`] goes.
-const FOCUS_AT: f32 = 0.68;
 
-/// Where the background picture goes: its size, scaled to fill the
-/// window's height (and to reach its right edge), and its left edge, which
-/// puts [`FOCUS`] at [`FOCUS_AT`] of the width.
-fn place(pic_w: u32, pic_h: u32, w: usize, h: usize) -> (u32, u32, i64) {
-    let (pw, ph) = (pic_w.max(1) as f32, pic_h.max(1) as f32);
-    let (fw, fh) = (w as f32, h as f32);
-    let right = fw * (1.0 - FOCUS_AT) / (pw * (1.0 - FOCUS.0));
-    let scale = (fh / ph).max(right);
+/// `pic` scaled to cover `w` × `h` and cropped around [`FOCUS`].
+fn cover(pic: &RgbaImage, w: u32, h: u32) -> RgbaImage {
+    let (w, h) = (w.max(1), h.max(1));
+    let (pw, ph) = (pic.width().max(1) as f32, pic.height().max(1) as f32);
+    let scale = (w as f32 / pw).max(h as f32 / ph);
     let (sw, sh) = (
-        (pw * scale).round().max(1.0) as u32,
-        (ph * scale).round().max(1.0) as u32,
+        ((pw * scale).round() as u32).max(w),
+        ((ph * scale).round() as u32).max(h),
     );
-    let x0 = (fw * FOCUS_AT - sw as f32 * FOCUS.0).round() as i64;
-    (sw, sh, x0)
+    let img = image::imageops::resize(pic, sw, sh, image::imageops::FilterType::CatmullRom);
+    let x0 = ((sw as f32 * FOCUS.0 - w as f32 / 2.0).round().max(0.0) as u32).min(sw - w);
+    let y0 = ((sh as f32 * FOCUS.1 - h as f32 / 2.0).round().max(0.0) as u32).min(sh - h);
+    image::imageops::crop_imm(&img, x0, y0, w, h).to_image()
 }
 
-/// The window's background: the picture on the right, its face clear of
-/// the text, fading into the dark on the left where the text is, with a
-/// faint red glow behind the logo.
+fn rgb(c: Color) -> u32 {
+    u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)
+}
+
+/// The window's ground: the dark top bar, the picture in the banner under
+/// it, the light page and the dark footer.
 fn background(pic: &RgbaImage, w: usize, h: usize, s: f32) -> Vec<u32> {
-    let (fw, fh) = (w as f32, h as f32);
-    let (sw, sh, x0) = place(pic.width(), pic.height(), w, h);
-    let img = image::imageops::resize(pic, sw, sh, image::imageops::FilterType::CatmullRom);
-    // Taller than the window only when widened to reach its right edge:
-    // keep the focus's height in view.
-    let y0 = -(((sh as f32 - fh) * FOCUS.1).max(0.0) as i64);
-    let base = [f32::from(BG.r), f32::from(BG.g), f32::from(BG.b)];
-    let red = [
-        f32::from(ACCENT.r),
-        f32::from(ACCENT.g),
-        f32::from(ACCENT.b),
-    ];
-    let (gx, gy, gr) = (130.0 * s, 230.0 * s, 470.0 * s);
-    let mut out = vec![0u32; w * h];
-    for y in 0..h {
-        let fy = y as f32 / fh;
-        let vertical = 0.9 * smooth(0.58, 1.0, fy) + 0.5 * (1.0 - smooth(0.0, 0.14, fy));
-        for x in 0..w {
-            let fx = x as f32 / fw;
-            let mut c = base;
-            let (ix, iy) = (x as i64 - x0, y as i64 - y0);
-            if ix >= 0 && iy >= 0 && ix < i64::from(sw) && iy < i64::from(sh) {
-                let p = img.get_pixel(ix as u32, iy as u32);
-                c = [
-                    f32::from(p[0]) * 0.92,
-                    f32::from(p[1]) * 0.92,
-                    f32::from(p[2]) * 0.92,
-                ];
+    let top = ((TITLE_H * s).round() as usize).min(h);
+    let banner_end = (((TITLE_H + BANNER_H) * s).round() as usize).min(h);
+    let footer = (((H - BOTTOM_H) * s).round() as usize).min(h);
+    let mut out = vec![rgb(PAGE); w * h];
+    out[..top * w].fill(rgb(TOP_BAR));
+    out[footer * w..].fill(rgb(FOOTER));
+    let bh = banner_end.saturating_sub(top);
+    if bh > 0 && w > 0 {
+        let img = cover(pic, w as u32, bh as u32);
+        let fh = bh as f32;
+        for y in 0..bh {
+            // A little darker at the top, under the bar.
+            let shade = 0.25 * (1.0 - smooth(0.0, 0.3, y as f32 / fh));
+            for x in 0..w {
+                let p = img.get_pixel(x as u32, y as u32);
+                let n = noise(x, y);
+                let v: Vec<u32> = (0..3)
+                    .map(|i| {
+                        let c = f32::from(p[i]) * (1.0 - shade);
+                        (c + n + 0.5).clamp(0.0, 255.0) as u32
+                    })
+                    .collect();
+                out[(top + y) * w + x] = v[0] << 16 | v[1] << 8 | v[2];
             }
-            // Dark under the text, the picture nearly as it is from a
-            // little left of its focus.
-            let side_shade = 0.1 + 0.9 * (1.0 - smooth(0.22, FOCUS_AT - 0.1, fx));
-            let shade = 1.0 - (1.0 - side_shade) * (1.0 - vertical.min(1.0));
-            let (dx, dy) = (x as f32 - gx, y as f32 - gy);
-            let d = (dx * dx + dy * dy).sqrt() / gr;
-            let glow = if d < 1.0 {
-                (1.0 - d).powi(2) * 0.13
-            } else {
-                0.0
-            };
-            let n = noise(x, y);
-            let mut v = [0u32; 3];
-            for i in 0..3 {
-                let shaded = c[i] + (base[i] - c[i]) * shade;
-                let lit = shaded + (red[i] - shaded) * glow;
-                v[i] = (lit + n + 0.5).clamp(0.0, 255.0) as u32;
-            }
-            out[y * w + x] = v[0] << 16 | v[1] << 8 | v[2];
         }
     }
     out
@@ -474,14 +451,41 @@ impl Painter<'_> {
     }
 }
 
+/// The banner with the picture, under the top bar.
+const BANNER_H: f32 = 150.0;
+const MARGIN: f32 = 22.0;
+/// The right column: the quick links and this PC.
+const SIDE_X: f32 = W - MARGIN - 292.0;
+const SIDE_W: f32 = 292.0;
+const PLAY: Rect = Rect {
+    x: (W - 300.0) / 2.0,
+    y: TITLE_H + BANNER_H - 38.0,
+    w: 300.0,
+    h: 72.0,
+};
+
+const TOP_BAR: Color = Color::rgb(0x2B2B2B);
+const PAGE: Color = Color::rgb(0xE4E4E4);
+const FOOTER: Color = Color::rgb(0x2B2B2B);
+const INK: Color = Color::rgb(0x333333);
+const INK2: Color = Color::rgb(0x555555);
+const INK3: Color = Color::rgb(0x8A8A8A);
+const AUTHOR: Color = Color::rgb(0xD5432B);
+const GREEN: Color = Color::rgb(0x2E7B12);
+const GREEN_HI: Color = Color::rgb(0x3A9419);
+const GREEN_EDGE: Color = Color::rgb(0x55A532);
+
 /// Paint the whole window.
 pub fn draw(p: &mut Painter, st: &State, an: &Anim, img: &Images) {
     if p.c.px.len() == img.background.len() {
         p.c.px.copy_from_slice(&img.background);
     }
-    hero(p, st, an, img);
-    account(p, st, an, img);
-    bottom_bar(p, st, an, img);
+    p.hit(Hit::Drag, Rect::new(0.0, 0.0, W, TITLE_H));
+    top_bar(p, st, an, img);
+    post(p, st, an);
+    side(p, st, an, img);
+    play_button(p, st, an, PLAY);
+    footer(p, st);
     match &st.modal {
         Modal::Settings => settings(p, st, an),
         Modal::SignIn(s) => sign_in(p, st, s, an),
@@ -489,57 +493,110 @@ pub fn draw(p: &mut Painter, st: &State, an: &Anim, img: &Images) {
     }
     p.fade = 1.0;
     // Last, so the window can always be moved, minimised and closed.
-    title_bar(p, an, img);
-    p.stroke(
-        Rect::new(0.0, 0.0, W, H),
-        0.0,
-        1.0,
-        Color::rgba(0xFFFFFF, 26),
-    );
+    window_buttons(p, an);
 }
 
-fn title_bar(p: &mut Painter, an: &Anim, img: &Images) {
-    p.hit(Hit::Drag, Rect::new(0.0, 0.0, W, TITLE_H));
-    p.image(&img.mark, 18.0, 12.0, 0.0);
-    p.text(
-        Face::Bold,
-        12.0,
-        47.0,
-        27.0,
-        "CHEATBREAKER",
-        TEXT.alpha(0.9),
-        2.4,
-    );
-    let min = Rect::new(W - 92.0, 0.0, 46.0, 38.0);
-    let close = Rect::new(W - 46.0, 0.0, 46.0, 38.0);
-    p.hit(Hit::Minimize, min);
-    p.hit(Hit::Close, close);
-    let (hm, hc) = (an.hover(Hit::Minimize), an.hover(Hit::Close));
-    if hm > 0.0 {
-        p.fill(min, 0.0, Color::WHITE.alpha(0.08 * hm));
+/// The white squares at the top right: minimise and close.
+fn window_buttons(p: &mut Painter, an: &Anim) {
+    let close = Rect::new(W - 44.0, TITLE_H / 2.0 - 11.0, 22.0, 22.0);
+    let min = Rect::new(W - 76.0, TITLE_H / 2.0 - 11.0, 22.0, 22.0);
+    for (hit, r) in [(Hit::Minimize, min), (Hit::Close, close)] {
+        p.hit(hit, r.grow(5.0));
+        let h = an.hover(hit);
+        let ground = if hit == Hit::Close {
+            Color::rgb(0xEEEEEE).mix(ACCENT, h)
+        } else {
+            Color::rgb(0xEEEEEE).mix(Color::WHITE, h)
+        };
+        p.fill(r, 3.0, ground);
+        let ink = if hit == Hit::Close {
+            TOP_BAR.mix(Color::WHITE, h)
+        } else {
+            TOP_BAR
+        };
+        let (cx, cy) = (r.cx(), r.cy());
+        if hit == Hit::Close {
+            p.line(cx - 4.5, cy - 4.5, cx + 4.5, cy + 4.5, 2.2, ink);
+            p.line(cx - 4.5, cy + 4.5, cx + 4.5, cy - 4.5, 2.2, ink);
+        } else {
+            p.line(cx - 5.0, cy + 3.0, cx + 5.0, cy + 3.0, 2.2, ink);
+        }
     }
-    if hc > 0.0 {
-        p.fill(close, 0.0, ACCENT.alpha(hc));
-    }
-    let (mx, my) = (min.cx(), min.cy());
-    p.line(mx - 5.0, my, mx + 5.0, my, 1.2, TEXT.alpha(0.7 + 0.3 * hm));
-    let (cx, cy) = (close.cx(), close.cy());
-    let c = TEXT.alpha(0.7 + 0.3 * hc);
-    p.line(cx - 5.0, cy - 5.0, cx + 5.0, cy + 5.0, 1.2, c);
-    p.line(cx - 5.0, cy + 5.0, cx + 5.0, cy - 5.0, 1.2, c);
 }
 
-fn hero(p: &mut Painter, st: &State, an: &Anim, img: &Images) {
+/// A tab of the top bar: its label from `x`; where it ends.
+fn tab(p: &mut Painter, an: &Anim, hit: Option<Hit>, x: f32, label: &str, on: bool) -> f32 {
+    let size = 18.0;
+    let tw = p.width(Face::Medium, size, label, 0.0);
+    let cap = p.fonts.cap_height(Face::Medium, size * p.s) / p.s;
+    let cy = TITLE_H / 2.0;
+    let h = match hit {
+        Some(hit) => {
+            p.hit(hit, Rect::new(x - 10.0, cy - 18.0, tw + 20.0, 36.0));
+            an.hover(hit)
+        }
+        None => 0.0,
+    };
+    let ink = if on {
+        Color::WHITE
+    } else {
+        Color::rgb(0xD8D8D8).mix(Color::WHITE, h)
+    };
+    p.text(Face::Medium, size, x, cy + cap / 2.0, label, ink, 0.0);
+    if h > 0.0 {
+        p.fill(
+            Rect::new(x, cy + cap / 2.0 + 7.0, tw, 2.0),
+            1.0,
+            ACCENT.alpha(h),
+        );
+    }
+    x + tw
+}
+
+/// The dark bar: the logo, the tabs, and the account on the right.
+fn top_bar(p: &mut Painter, st: &State, an: &Anim, img: &Images) {
     let w = st.words;
-    let x = 64.0;
-    let logo = Rect::new(x, 104.0, 76.0, 76.0);
-    p.shadow(logo.grow(-10.0), 38.0, 44.0, ACCENT.alpha(0.45));
-    p.image(&img.logo, logo.x, logo.y, 0.0);
-    p.text(Face::Bold, 13.0, x + 2.0, 220.0, w.tagline, ACCENT_HI, 3.4);
-    p.text(Face::Title, 58.0, x - 3.0, 280.0, "CheatBreaker", TEXT, 0.0);
-    p.text(Face::Light, 16.5, x, 314.0, w.subtitle, TEXT2, 0.0);
-    play_button(p, st, an, Rect::new(x, 346.0, 300.0, 58.0));
-    status_line(p, st, an, x, 438.0, 470.0);
+    let logo = img.logo.w as f32 / p.s;
+    p.image(&img.logo, MARGIN, TITLE_H / 2.0 - logo / 2.0, 0.0);
+    let mut x = MARGIN + logo + 38.0;
+    x = tab(p, an, None, x, w.home, true) + 38.0;
+    x = tab(p, an, Some(Hit::Settings), x, w.settings, false) + 38.0;
+    tab(p, an, Some(Hit::Folder), x, w.folder, false);
+
+    let busy = matches!(st.phase, Phase::Busy(_));
+    let right = W - 76.0 - 34.0;
+    let cy = TITLE_H / 2.0;
+    match &st.account {
+        Some(a) => {
+            let name = p.fit(Face::Medium, 18.0, &a.name, 170.0);
+            let tw = p.width(Face::Medium, 18.0, &name, 0.0);
+            let cap = p.fonts.cap_height(Face::Medium, 18.0 * p.s) / p.s;
+            p.text(Face::Medium, 18.0, right - tw, cy + cap / 2.0, &name, Color::WHITE, 0.0);
+            let face = img.face.w as f32 / p.s;
+            p.image(&img.face, right - tw - 22.0 - face, cy - face / 2.0, 0.0);
+        }
+        None => {
+            let size = 15.0;
+            let tw = p.width(Face::Medium, size, w.sign_in, 0.0);
+            let b = Rect::new(right - (14.0 + 16.0 + 10.0 + tw + 14.0), cy - 18.0, 14.0 + 16.0 + 10.0 + tw + 14.0, 36.0);
+            if !busy {
+                p.hit(Hit::SignIn, b);
+            }
+            let h = an.hover(Hit::SignIn);
+            p.fill(b, 3.0, Color::WHITE.mix(Color::rgb(0xE2E2E2), h));
+            ms_logo(p, b.x + 14.0, b.cy() - 8.0, 16.0);
+            let cap = p.fonts.cap_height(Face::Medium, size * p.s) / p.s;
+            p.text(
+                Face::Medium,
+                size,
+                b.x + 40.0,
+                b.cy() + cap / 2.0,
+                w.sign_in,
+                INK,
+                0.0,
+            );
+        }
+    }
 }
 
 fn button_label(st: &State, b: &Busy) -> String {
@@ -556,126 +613,190 @@ fn button_label(st: &State, b: &Busy) -> String {
     }
 }
 
+/// The green button over the banner's edge.
 fn play_button(p: &mut Painter, st: &State, an: &Anim, r: Rect) {
     let w = st.words;
-    let radius = 12.0;
+    p.shadow(r.offset(0.0, 3.0), 2.0, 10.0, Color::rgba(0x000000, 70));
     match &st.phase {
         Phase::Idle => {
             p.hit(Hit::Play, r);
             let h = an.hover(Hit::Play);
             let down = an.down(Hit::Play);
-            let r = if down { r.grow(-1.5) } else { r };
-            p.shadow(
-                r.offset(0.0, 8.0),
-                radius,
-                28.0,
-                ACCENT.alpha(0.32 + 0.22 * h),
-            );
-            let paint = if down {
-                Paint::Vertical(ACCENT_LO, ACCENT_LO.mix(BG, 0.15))
+            let ground = if down {
+                GREEN.mix(Color::rgb(0x000000), 0.12)
             } else {
-                Paint::Vertical(
-                    ACCENT_HI.mix(Color::WHITE, 0.08 * h),
-                    ACCENT.mix(ACCENT_LO, 0.6 - 0.4 * h),
-                )
+                GREEN.mix(GREEN_HI, h)
             };
-            p.rounded(r, radius, paint);
-            p.stroke(r, radius, 1.0, Color::WHITE.alpha(0.10 + 0.08 * h));
-            let label = if st.error.is_some() { w.retry } else { w.play };
-            p.centered(Face::Bold, 19.0, r.cx(), r.cy(), label, TEXT, 3.0);
+            p.fill(r, 2.0, ground);
+            p.stroke(r, 2.0, 1.0, GREEN_EDGE.alpha(0.6 + 0.4 * h));
+            let label = if st.error.is_some() {
+                w.retry.to_string()
+            } else {
+                format!("{} 1.7.10", w.launch)
+            };
+            p.centered(Face::Medium, 19.0, r.cx(), r.cy(), &label, Color::WHITE, 0.3);
         }
         Phase::Busy(b) => {
-            p.fill(r, radius, Color::rgb(0x17171D));
-            match fraction(b) {
-                Some(_) => {
-                    if an.bar > 0.0 {
-                        let fill = Rect::new(r.x, r.y, r.w * an.bar, r.h);
-                        p.shadow(fill.offset(0.0, 6.0), radius, 22.0, ACCENT.alpha(0.25));
-                        p.rounded(fill, radius, Paint::Vertical(ACCENT_HI, ACCENT_LO));
-                    }
-                }
-                None => {
-                    // Going, without a measure: a band sweeping across.
-                    let t = (an.time / 1.5).fract();
-                    let t = t * t * (3.0 - 2.0 * t);
-                    let bw = r.w * 0.38;
-                    let bx = r.x - bw + (r.w + bw) * t;
-                    let (x0, x1) = (bx.max(r.x), (bx + bw).min(r.right()));
-                    if x1 - x0 > 1.0 {
-                        let band = Rect::new(x0, r.y, x1 - x0, r.h);
-                        p.rounded(
-                            band,
-                            radius.min(band.w / 2.0),
-                            Paint::Vertical(ACCENT_HI, ACCENT_LO),
-                        );
-                    }
+            p.fill(r, 2.0, GREEN);
+            if fraction(b).is_some() {
+                if an.bar > 0.0 {
+                    p.fill(Rect::new(r.x, r.y, r.w * an.bar, r.h), 2.0, GREEN_HI);
                 }
             }
-            p.stroke(r, radius, 1.0, LINE);
+            p.stroke(r, 2.0, 1.0, GREEN_EDGE.alpha(0.6));
             let label = button_label(st, b);
-            p.centered(Face::Bold, 16.0, r.cx(), r.cy(), &label, TEXT, 2.6);
+            let size = 17.0;
+            let tw = p.width(Face::Medium, size, &label, 0.2);
+            let x0 = r.cx() - (tw + 30.0) / 2.0;
+            p.spinner(x0 + 10.0, r.cy(), 9.0, an.time, Color::WHITE);
+            let cap = p.fonts.cap_height(Face::Medium, size * p.s) / p.s;
+            p.text(
+                Face::Medium,
+                size,
+                x0 + 30.0,
+                r.cy() + cap / 2.0,
+                &label,
+                Color::WHITE,
+                0.2,
+            );
         }
         Phase::Running => {
-            p.fill(r, radius, Color::WHITE.alpha(0.06));
-            p.stroke(r, radius, 1.0, LINE);
-            let tw = p.width(Face::Bold, 16.0, w.running, 2.6);
-            let (dot, gap) = (8.0, 12.0);
+            p.fill(r, 2.0, GREEN.mix(Color::rgb(0x444444), 0.6));
+            let size = 17.0;
+            let tw = p.width(Face::Medium, size, w.running, 0.2);
+            let (dot, gap) = (9.0, 12.0);
             let x0 = r.cx() - (tw + dot + gap) / 2.0;
             p.fill(Rect::new(x0, r.cy() - dot / 2.0, dot, dot), dot / 2.0, GOOD);
-            let cap = p.fonts.cap_height(Face::Bold, 16.0 * p.s) / p.s;
+            let cap = p.fonts.cap_height(Face::Medium, size * p.s) / p.s;
             p.text(
-                Face::Bold,
-                16.0,
+                Face::Medium,
+                size,
                 x0 + dot + gap,
                 r.cy() + cap / 2.0,
                 w.running,
-                TEXT2,
-                2.6,
+                Color::WHITE,
+                0.2,
             );
         }
     }
 }
 
-fn status_line(p: &mut Painter, st: &State, an: &Anim, x: f32, y: f32, max: f32) {
+/// The post on the left: what this launcher is, and what it is doing.
+fn post(p: &mut Painter, st: &State, an: &Anim) {
+    let w = st.words;
+    let x = MARGIN;
+    let max = SIDE_X - 40.0 - x;
+    let mut y = TITLE_H + BANNER_H + 82.0;
+    p.text(Face::Regular, 26.0, x, y, w.news_title, INK, 0.0);
+    y += 26.0;
+    let version = format!("v{}  ·  ", env!("CARGO_PKG_VERSION"));
+    let end = p.text(Face::Regular, 14.0, x, y, &version, INK2, 0.0);
+    p.text(Face::Regular, 14.0, end, y, w.news_by, AUTHOR, 0.0);
+
+    // What the launcher is doing, or what is wrong.
+    y += 28.0;
     let (tone, text) = crate::status(st);
     let color = match tone {
-        Tone::Good => GOOD,
-        Tone::Warn => WARN,
-        Tone::Bad => ACCENT_HI,
-        Tone::Busy => ACCENT_HI,
-        Tone::Plain => Color::rgba(0xFFFFFF, 140),
+        Tone::Good => Color::rgb(0x2E9B3F),
+        Tone::Warn => Color::rgb(0xC98612),
+        Tone::Bad | Tone::Busy => AUTHOR,
+        Tone::Plain => INK3,
     };
     let pulse = if tone == Tone::Busy {
         0.45 + 0.55 * (an.time * 3.2).sin().abs()
     } else {
         1.0
     };
-    p.fill(
-        Rect::new(x + 1.0, y - 9.0, 8.0, 8.0),
-        4.0,
-        color.alpha(pulse),
-    );
-    let ink = if tone == Tone::Bad {
-        TEXT.alpha(0.86)
-    } else {
-        TEXT2
-    };
-    for (i, line) in p
-        .wrap(Face::Regular, 14.0, &text, max - 20.0)
-        .iter()
-        .take(3)
-        .enumerate()
-    {
-        p.text(
-            Face::Regular,
-            14.0,
-            x + 20.0,
-            y + i as f32 * 20.0,
-            line,
-            ink,
-            0.0,
-        );
+    p.fill(Rect::new(x + 1.0, y - 9.0, 8.0, 8.0), 4.0, color.alpha(pulse));
+    for line in p.wrap(Face::Medium, 14.0, &text, max - 18.0).iter().take(2) {
+        p.text(Face::Medium, 14.0, x + 18.0, y, line, INK, 0.0);
+        y += 20.0;
     }
+
+    y += 12.0;
+    for line in p.wrap(Face::Regular, 14.5, w.news_body, max) {
+        p.text(Face::Regular, 14.5, x, y, &line, INK2, 0.0);
+        y += 21.0;
+    }
+    y += 10.0;
+    for point in w.news_points {
+        p.fill(Rect::new(x + 12.0, y - 7.0, 5.0, 5.0), 2.5, INK2);
+        for line in p.wrap(Face::Regular, 14.5, point, max - 30.0) {
+            p.text(Face::Regular, 14.5, x + 28.0, y, &line, INK2, 0.0);
+            y += 21.0;
+        }
+    }
+}
+
+/// A person: a head over shoulders.
+fn person(p: &mut Painter, cx: f32, cy: f32, c: Color) {
+    p.fill(Rect::new(cx - 5.5, cy - 11.0, 11.0, 11.0), 5.5, c);
+    p.fill(Rect::new(cx - 10.0, cy + 2.0, 20.0, 10.0), 6.0, c);
+    p.fill(Rect::new(cx - 10.0, cy + 7.0, 20.0, 5.0), 0.0, c);
+}
+
+/// One of the quick links.
+fn link(p: &mut Painter, an: &Anim, hit: Option<Hit>, r: Rect, label: &str) -> f32 {
+    let h = match hit {
+        Some(hit) => {
+            p.hit(hit, r);
+            an.hover(hit)
+        }
+        None => 0.0,
+    };
+    p.fill(r, 2.0, Color::rgb(0xF2F2F2).mix(Color::WHITE, h));
+    p.stroke(r, 2.0, 1.0, Color::rgb(0xCCCCCC));
+    let cap = p.fonts.cap_height(Face::Regular, 15.5 * p.s) / p.s;
+    let ink = if hit.is_some() { INK2 } else { INK3 };
+    p.text(Face::Regular, 15.5, r.x + 66.0, r.cy() + cap / 2.0, label, ink, 0.0);
+    h
+}
+
+/// The right column: the quick links and this PC.
+fn side(p: &mut Painter, st: &State, an: &Anim, img: &Images) {
+    let w = st.words;
+    let x = SIDE_X;
+    let mut y = TITLE_H + BANNER_H + 46.0;
+    p.text(Face::Regular, 25.0, x, y, w.quick_links, INK, 0.0);
+    y += 14.0;
+    let busy = matches!(st.phase, Phase::Busy(_));
+    let row = |y: f32| Rect::new(x, y, SIDE_W, 50.0);
+    let icon_ink = Color::rgb(0x3C3C3C);
+
+    let account = match (&st.account, busy) {
+        (_, true) => None,
+        (Some(_), false) => Some(Hit::SignOut),
+        (None, false) => Some(Hit::SignIn),
+    };
+    let label = if st.account.is_some() {
+        w.switch_account
+    } else {
+        w.sign_in
+    };
+    link(p, an, account, row(y), label);
+    person(p, x + 32.0, y + 25.0, icon_ink);
+    y += 52.0;
+    link(p, an, Some(Hit::Folder), row(y), w.folder);
+    p.tinted(&img.folder, x + 21.0, y + 14.0, icon_ink);
+    y += 52.0;
+    link(p, an, Some(Hit::Settings), row(y), w.settings);
+    p.tinted(&img.cog, x + 21.0, y + 14.0, icon_ink);
+    y += 52.0;
+
+    // This PC.
+    y += 40.0;
+    p.text(Face::Regular, 25.0, x, y, w.your_pc, INK, 0.0);
+    y += 26.0;
+    let cpu = p.fit(Face::Regular, 13.5, &st.cpu.name, SIDE_W);
+    p.text(Face::Regular, 13.5, x, y, &cpu, INK2, 0.0);
+    y += 20.0;
+    let profile = format!(
+        "{}: {}",
+        w.profile_label,
+        cpu_profile_name(w, st.cpu_profile)
+    );
+    let profile = p.fit(Face::Regular, 13.5, &profile, SIDE_W);
+    p.text(Face::Regular, 13.5, x, y, &profile, INK3, 0.0);
 }
 
 fn ms_logo(p: &mut Painter, x: f32, y: f32, size: f32) {
@@ -692,132 +813,15 @@ fn ms_logo(p: &mut Painter, x: f32, y: f32, size: f32) {
     }
 }
 
-fn account(p: &mut Painter, st: &State, an: &Anim, img: &Images) {
+/// The dark footer: the version, and that this is not Mojang's.
+fn footer(p: &mut Painter, st: &State) {
     let w = st.words;
-    let busy = matches!(st.phase, Phase::Busy(_));
-    match &st.account {
-        Some(a) => {
-            let card = Rect::new(W - 24.0 - 268.0, 64.0, 268.0, 64.0);
-            p.fill(card, 14.0, Color::rgba(0x0B0B0F, 170));
-            p.stroke(card, 14.0, 1.0, LINE);
-            let face = img.face.w as f32 / p.s;
-            let fy = card.cy() - face / 2.0;
-            p.fill(
-                Rect::new(card.x + 12.0, fy, face, face).grow(1.0),
-                7.0,
-                Color::WHITE.alpha(0.12),
-            );
-            p.image(&img.face, card.x + 12.0, fy, 6.0);
-            let tx = card.x + 12.0 + face + 12.0;
-            let name = p.fit(Face::Bold, 15.0, &a.name, 116.0);
-            p.text(Face::Bold, 15.0, tx, card.y + 29.0, &name, TEXT, 0.0);
-            p.text(
-                Face::Regular,
-                12.0,
-                tx,
-                card.y + 47.0,
-                w.microsoft_account,
-                TEXT3,
-                0.0,
-            );
-            if !busy {
-                let tw = p.width(Face::Medium, 12.5, w.sign_out, 0.0);
-                let b = Rect::new(
-                    card.right() - 14.0 - tw - 24.0,
-                    card.cy() - 15.0,
-                    tw + 24.0,
-                    30.0,
-                );
-                p.hit(Hit::SignOut, b);
-                let h = an.hover(Hit::SignOut);
-                p.fill(b, 9.0, Color::WHITE.alpha(0.06 + 0.08 * h));
-                p.centered(
-                    Face::Medium,
-                    12.5,
-                    b.cx(),
-                    b.cy(),
-                    w.sign_out,
-                    TEXT.alpha(0.72 + 0.28 * h),
-                    0.0,
-                );
-            }
-        }
-        None => {
-            let tw = p.width(Face::Medium, 14.0, w.sign_in, 0.0);
-            let bw = 18.0 + 18.0 + 12.0 + tw + 20.0;
-            let b = Rect::new(W - 24.0 - bw, 72.0, bw, 46.0);
-            if !busy {
-                p.hit(Hit::SignIn, b);
-            }
-            let h = an.hover(Hit::SignIn);
-            let b = if an.down(Hit::SignIn) {
-                b.grow(-1.0)
-            } else {
-                b
-            };
-            p.shadow(b.offset(0.0, 6.0), 10.0, 22.0, Color::rgba(0x000000, 120));
-            p.fill(b, 10.0, Color::WHITE.mix(Color::rgb(0xE6E6EC), h));
-            ms_logo(p, b.x + 18.0, b.cy() - 9.0, 18.0);
-            let cap = p.fonts.cap_height(Face::Medium, 14.0 * p.s) / p.s;
-            p.text(
-                Face::Medium,
-                14.0,
-                b.x + 48.0,
-                b.cy() + cap / 2.0,
-                w.sign_in,
-                Color::rgb(0x1B1B1F),
-                0.0,
-            );
-        }
-    }
-}
-
-fn bottom_bar(p: &mut Painter, st: &State, an: &Anim, img: &Images) {
-    let w = st.words;
-    let bar = Rect::new(0.0, H - BOTTOM_H, W, BOTTOM_H);
-    p.fill(bar, 0.0, Color::rgba(0x000000, 80));
-    p.fill(Rect::new(0.0, bar.y, W, 1.0), 0.0, LINE);
-    let version = w.version_line.replace("{}", env!("CARGO_PKG_VERSION"));
-    p.text(
-        Face::Regular,
-        12.0,
-        24.0,
-        bar.cy() + 4.0,
-        &version,
-        TEXT3,
-        0.0,
-    );
-    let mut right = W - 16.0;
-    for (hit, icon, label) in [
-        (Hit::Folder, &img.folder, w.folder),
-        (Hit::Settings, &img.cog, w.settings),
-    ] {
-        let tw = p.width(Face::Medium, 13.0, label, 0.0);
-        let b = Rect::new(
-            right - (14.0 + 16.0 + 9.0 + tw + 16.0),
-            bar.cy() - 17.0,
-            14.0 + 16.0 + 9.0 + tw + 16.0,
-            34.0,
-        );
-        right = b.x - 6.0;
-        p.hit(hit, b);
-        let h = an.hover(hit);
-        if h > 0.0 {
-            p.fill(b, 9.0, Color::WHITE.alpha(0.08 * h));
-        }
-        let ink = TEXT.alpha(0.6 + 0.4 * h);
-        p.tinted(icon, b.x + 14.0, b.cy() - 8.0, ink);
-        let cap = p.fonts.cap_height(Face::Medium, 13.0 * p.s) / p.s;
-        p.text(
-            Face::Medium,
-            13.0,
-            b.x + 14.0 + 16.0 + 9.0,
-            b.cy() + cap / 2.0,
-            label,
-            ink,
-            0.0,
-        );
-    }
+    let cy = H - BOTTOM_H / 2.0;
+    let cap = p.fonts.cap_height(Face::Regular, 12.5 * p.s) / p.s;
+    let version = env!("CARGO_PKG_VERSION");
+    let gray = Color::rgb(0x8C8C8C);
+    p.text(Face::Regular, 12.5, MARGIN, cy + cap / 2.0, version, gray, 0.0);
+    p.centered(Face::Regular, 13.0, W / 2.0, cy, w.not_affiliated, gray, 0.0);
 }
 
 /// A dialog's backdrop and panel, rising into place as it appears.
@@ -1224,21 +1228,23 @@ fn sign_in(p: &mut Painter, st: &State, s: &SignIn, an: &Anim) {
 mod tests {
     use super::*;
 
-    /// The picture fills the window's height, reaches its right edge and
-    /// has its focus where it should be, whatever its shape.
+    /// The picture is cropped to exactly the size asked for, whatever its
+    /// shape.
     #[test]
-    fn the_picture_fills_the_right_with_its_focus_in_place() {
+    fn the_picture_covers_what_it_is_cropped_to() {
         for (pw, ph) in [(474, 248), (1920, 1080), (512, 512), (3000, 600)] {
-            let (w, h) = (960, 600);
-            let (sw, sh, x0) = place(pw, ph, w, h);
-            assert!(sh as usize >= h, "{pw}x{ph}: {sh}");
-            assert!(x0 + i64::from(sw) >= w as i64, "{pw}x{ph}: {x0} + {sw}");
-            let focus = x0 as f32 + sw as f32 * FOCUS.0;
-            assert!((focus - w as f32 * FOCUS_AT).abs() <= 1.0, "{pw}x{ph}: {focus}");
-            // The aspect is kept.
-            let (a, b) = (pw as f32 / ph as f32, sw as f32 / sh as f32);
-            assert!((a - b).abs() / a < 0.01, "{pw}x{ph}: {a} {b}");
+            let pic = RgbaImage::new(pw, ph);
+            for (w, h) in [(960, 600), (686, 262), (1, 1)] {
+                assert_eq!(cover(&pic, w, h).dimensions(), (w, h), "{pw}x{ph}");
+            }
         }
+    }
+
+    #[test]
+    fn the_play_button_sits_on_the_banners_edge() {
+        let edge = TITLE_H + BANNER_H;
+        assert!(PLAY.y < edge && PLAY.bottom() > edge);
+        assert!(PLAY.x > 0.0 && PLAY.right() < SIDE_X);
     }
 
     #[test]

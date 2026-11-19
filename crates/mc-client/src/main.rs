@@ -3096,6 +3096,32 @@ impl App {
             on_ground: e.on_ground,
             height: world.height_value(x, z),
             shader: self.motion_blur().map(|b| b.name()),
+            cpu: Self::cpu_line().to_string(),
+            display: self.renderer.as_ref().map_or((0, 0), |r| r.size()),
+            gpu_vendor: self.renderer.as_ref().map_or(String::new(), |r| {
+                gpu_vendor(r.adapter_info.vendor, &r.adapter_info.driver)
+            }),
+            gpu: self
+                .renderer
+                .as_ref()
+                .map_or(String::new(), |r| r.adapter_info.name.clone()),
+            gpu_api: self.renderer.as_ref().map_or(String::new(), |r| {
+                let a = &r.adapter_info;
+                format!("{:?} {} {}", a.backend, a.driver, a.driver_info)
+                    .trim()
+                    .to_string()
+            }),
+        })
+    }
+
+    /// `OpenGlHelper.getCpu`: the logical processors and the CPU's name,
+    /// read once.
+    fn cpu_line() -> &'static str {
+        static CPU: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        CPU.get_or_init(|| {
+            let t = mc_client::cpu_profile::detect();
+            let n = std::thread::available_parallelism().map_or(t.cpus.len(), |n| n.get());
+            format!("{n}x {}", t.brand.trim())
         })
     }
 
@@ -4337,6 +4363,17 @@ fn record_world(
 /// One of vanilla's window icons (`Minecraft.startGame`'s
 /// `Display.setIcon`: `icons/icon_16x16.png` and `icons/icon_32x32.png` from
 /// the default resources), or `None` when the assets lack it.
+/// `GL_VENDOR` as the drivers name themselves, from the PCI vendor id.
+fn gpu_vendor(vendor: u32, driver: &str) -> String {
+    match vendor {
+        0x10DE => "NVIDIA Corporation".into(),
+        0x1002 | 0x1022 => "ATI Technologies Inc.".into(),
+        0x8086 => "Intel".into(),
+        _ if !driver.is_empty() => driver.into(),
+        _ => "Unknown".into(),
+    }
+}
+
 /// The window's icon: the launcher's (the face from its background),
 /// carried in the executable.
 fn akeno_icon() -> Option<winit::window::Icon> {

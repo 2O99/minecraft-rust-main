@@ -1400,6 +1400,9 @@ fn shape<S: MeshSource>(c: &Ctx<S>) -> Vec<Bounds> {
                 1 => [0.0, y0, a0, d, y1, a1],
                 2 => [1.0 - d, y0, a0, 1.0, y1, a1],
                 3 => [a0, y0, 0.0, a1, y1, d],
+                // 600 Client's floor and ceiling buttons.
+                5 => [a0, 0.0, y0, a1, d, y1],
+                0 => [a0, 1.0 - d, y0, a1, 1.0, y1],
                 _ => [a0, y0, 1.0 - d, a1, y1, 1.0],
             }]
         }

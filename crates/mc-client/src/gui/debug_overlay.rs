@@ -79,6 +79,15 @@ pub struct DebugInfo {
     pub height: i32,
     /// `getShaderGroup().getShaderGroupName()` while a post shader runs.
     pub shader: Option<&'static str>,
+    /// 1.8.9's system lines: the processor (`OpenGlHelper.getCpu`: logical
+    /// processors and name), the display size, and the graphics card's
+    /// vendor, name and API with its driver (`GL_VENDOR`, `GL_RENDERER`,
+    /// `GL_VERSION`).
+    pub cpu: String,
+    pub display: (u32, u32),
+    pub gpu_vendor: String,
+    pub gpu: String,
+    pub gpu_api: String,
 }
 
 /// `Direction.directions`.
@@ -195,6 +204,26 @@ pub fn details(i: &DebugInfo) -> Vec<(String, i32)> {
     out
 }
 
+/// The processor and graphics card under the memory, as 1.8.9 shows them
+/// (a blank line before each group); none while unknown.
+pub fn system(i: &DebugInfo) -> Vec<String> {
+    let mut out = Vec::new();
+    if !i.cpu.is_empty() {
+        out.push(String::new());
+        out.push(format!("CPU: {}", i.cpu));
+    }
+    if !i.gpu.is_empty() {
+        out.push(String::new());
+        out.push(format!(
+            "Display: {}x{} ({})",
+            i.display.0, i.display.1, i.gpu_vendor
+        ));
+        out.push(i.gpu.clone());
+        out.push(i.gpu_api.clone());
+    }
+    out
+}
+
 /// Draw the debug screen on the HUD, `width` scaled units wide.
 pub fn draw(l: &mut DrawList, font: &VanillaFont, width: i32, i: &DebugInfo) {
     for (n, line) in header(i).iter().enumerate() {
@@ -203,6 +232,10 @@ pub fn draw(l: &mut DrawList, font: &VanillaFont, width: i32, i: &DebugInfo) {
     for (n, line) in memory(i).iter().enumerate() {
         let x = width - font.string_width(line) - 2;
         font.draw_with_shadow(l, line, x as f32, (2 + n * 10) as f32, 0xE0_E0E0);
+    }
+    for (n, line) in system(i).iter().enumerate() {
+        let x = width - font.string_width(line) - 2;
+        font.draw_with_shadow(l, line, x as f32, (22 + n * 10) as f32, 0xE0_E0E0);
     }
     for (line, y) in details(i) {
         font.draw_with_shadow(l, &line, 2.0, y as f32, 0xE0_E0E0);
@@ -248,6 +281,11 @@ mod tests {
             on_ground: true,
             height: 64,
             shader: None,
+            cpu: "16x AMD Ryzen 7 5700X3D 8-Core Processor".into(),
+            display: (1920, 1080),
+            gpu_vendor: "NVIDIA Corporation".into(),
+            gpu: "NVIDIA GeForce RTX 5060".into(),
+            gpu_api: "Vulkan NVIDIA 581.57".into(),
         }
     }
 
@@ -261,6 +299,17 @@ mod tests {
         assert_eq!(h[3], "P: 7. T: All: 3");
         assert_eq!(memory(&i)[0], "Used memory: 7% (300MB) of 4096MB");
         assert_eq!(memory(&i)[1], "Allocated memory: 9% (400MB)");
+        assert_eq!(
+            system(&i),
+            [
+                "",
+                "CPU: 16x AMD Ryzen 7 5700X3D 8-Core Processor",
+                "",
+                "Display: 1920x1080 (NVIDIA Corporation)",
+                "NVIDIA GeForce RTX 5060",
+                "Vulkan NVIDIA 581.57",
+            ]
+        );
         let d = details(&i);
         assert_eq!(d[0].0, "x: -12.25000 (-13) // c: -1 (3)");
         assert_eq!(d[1].0, "y: 64.000 (feet pos, 65.620 eyes pos)");
