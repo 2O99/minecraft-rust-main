@@ -18,6 +18,7 @@ pub mod entity;
 pub mod frame_profile;
 pub mod game;
 pub mod gui;
+pub mod heads;
 pub mod http;
 pub mod i18n;
 pub mod keys;

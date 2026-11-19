@@ -67,6 +67,8 @@ pub struct MainMenuBase {
     panorama: Option<Panorama>,
     wordmark: TextureId,
     exit_icon: TextureId,
+    /// The face of an account whose skin is not found (yet).
+    steve: TextureId,
     head: TextureId,
     username: String,
     rows: Vec<AccountRow>,
@@ -153,6 +155,7 @@ impl MainMenuBase {
             panorama: None,
             wordmark: TextureId::WHITE,
             exit_icon: TextureId::WHITE,
+            steve: TextureId::WHITE,
             head: TextureId::WHITE,
             username: String::new(),
             rows: Vec::new(),
@@ -189,9 +192,21 @@ impl MainMenuBase {
         }
         self.wordmark = ctx.texture("minecraft/client/logo_white.png");
         self.exit_icon = ctx.texture("minecraft/client/icons/exit-64.png");
-        self.head = ctx.texture("minecraft/client/defaults/steve.png");
+        self.steve = ctx.texture("minecraft/client/defaults/steve.png");
+        self.head = self.steve;
         self.username = ctx.session.username.clone();
-        self.rows = account_rows(ctx, self.head);
+        self.rows = account_rows(ctx, self.steve);
+        // Each account's own face, as its skin is found.
+        let playing = ctx.session.profile_id();
+        for uuid in self
+            .rows
+            .iter()
+            .filter_map(|r| r.uuid.as_deref())
+            .chain(playing.as_deref())
+        {
+            crate::heads::request(ctx.game_dir, uuid);
+        }
+        self.update_heads(ctx);
 
         let (w, h) = (self.width, self.height);
         let link = &ctx.fonts.ubuntu_medium_14;
@@ -222,8 +237,34 @@ impl MainMenuBase {
         self.credits.bounds = Bounds::new(w - cw - 5.0, h - 14.0, cw, 18.0);
     }
 
-    pub fn tick(&mut self) {
+    pub fn tick(&mut self, ctx: &mut Ctx) {
         ROTATION.fetch_add(1, Ordering::Relaxed);
+        self.update_heads(ctx);
+    }
+
+    /// Upload the faces found since the last time, and give each row and
+    /// the account playing its own (Steve's until it is found).
+    fn update_heads(&mut self, ctx: &mut Ctx) {
+        for (uuid, face) in crate::heads::take_ready() {
+            let (w, h) = face.dimensions();
+            ctx.textures.set_dynamic(
+                &mut ctx.gpu,
+                &crate::heads::location(&uuid),
+                w,
+                h,
+                face.as_raw(),
+            );
+        }
+        let steve = self.steve;
+        let textures = &*ctx.textures;
+        let face = |uuid: Option<&str>| {
+            uuid.and_then(|u| textures.dynamic(&crate::heads::location(u)))
+                .unwrap_or(steve)
+        };
+        for row in &mut self.rows {
+            row.head = face(row.uuid.as_deref());
+        }
+        self.head = face(ctx.session.profile_id().as_deref());
     }
 
     /// `drawScreen` up to `drawMenu`: the panorama, then a list scaled to
@@ -486,7 +527,7 @@ impl Screen for MainMenu {
     }
 
     fn tick(&mut self, ctx: &mut Ctx) {
-        self.base.tick();
+        self.base.tick(ctx);
         if !self.background_fade.started() {
             self.background_fade.start(ctx.now);
         }
