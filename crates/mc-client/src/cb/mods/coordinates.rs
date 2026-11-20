@@ -1,7 +1,7 @@
 //! Coordinates: where the player stands and which way they look, without
 //! the debug screen. Its settings follow 600 Client's `CoordinatesModule`
-//! (X, Y, Z, direction, whole or decimal coordinates), drawn as a simple
-//! HUD mod in one line.
+//! (X, Y, Z, direction, whole or decimal coordinates, side by side or one
+//! under another), drawn as a simple HUD mod.
 
 use super::simple::{self, Java, Kind, View};
 use crate::cb::anchor::GuiAnchor;
@@ -14,6 +14,9 @@ pub const Y_COORDINATE: &str = "Y Coordinate";
 pub const Z_COORDINATE: &str = "Z Coordinate";
 pub const DIRECTION: &str = "Direction";
 pub const DECIMAL: &str = "Decimal Coordinates";
+pub const LIST_MODE: &str = "List Mode";
+pub const HORIZONTAL: &str = "Horizontal";
+pub const VERTICAL: &str = "Vertical";
 
 /// The way a player at `yaw` looks, in eight steps: 0° looks south (+Z),
 /// 90° west, 180° north, 270° east.
@@ -49,7 +52,9 @@ pub fn line(s: &Settings, pos: [f64; 3], yaw: f32) -> String {
     if s.bool(DIRECTION) {
         parts.push(direction(yaw).to_string());
     }
-    parts.join("  ")
+    // One under another, or side by side.
+    let separator = if s.str(LIST_MODE) == VERTICAL { "\n" } else { "  " };
+    parts.join(separator)
 }
 
 /// The Coordinates mod's own state: none.
@@ -69,6 +74,11 @@ impl Kind for Coordinates {
             Setting::new(DECIMAL, false)
                 .desc("Shows one decimal place instead of whole block coordinates.")
                 .level(Level::Medium),
+        );
+        m.push(
+            Setting::choice(LIST_MODE, HORIZONTAL, &[HORIZONTAL, VERTICAL])
+                .desc("Controls how coordinate values are arranged.")
+                .level(Level::Simple),
         );
     }
 
@@ -153,5 +163,7 @@ mod tests {
         s.get_mut(DIRECTION).value = false.into();
         s.get_mut(DECIMAL).value = true.into();
         assert_eq!(line(s, [-229.48, 64.0, -77.07], 180.0), "X: -229.5  Z: -77.1");
+        s.get_mut(LIST_MODE).value = VERTICAL.into();
+        assert_eq!(line(s, [-229.48, 64.0, -77.07], 180.0), "X: -229.5\nZ: -77.1");
     }
 }

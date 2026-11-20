@@ -461,6 +461,9 @@ pub fn excluded(s: &Settings, real: i32) -> bool {
     Module::exclude_array_options(s.str(HIDE_VALUE), real, s.int(HIDDEN_VALUE) as f32)
 }
 
+/// How far apart the lines of a text with line breaks are drawn.
+const LINE_HEIGHT: f32 = 10.0;
+
 /// The settings `render` reads, copied out so the module can change.
 #[derive(Debug, Clone)]
 struct Look {
@@ -595,8 +598,18 @@ impl SimpleHud {
         let fonts = hud.ctx.fonts;
         let font = &fonts.vanilla;
         let l = &mut *hud.list;
-        let text_width = font.string_width(&counter);
-        if let Some(lay) = layout(&look, text_width, show_icon) {
+        // A text with line breaks (Coordinates in its vertical list) draws
+        // a line under another, as wide as the widest, the background
+        // growing a line's height for each.
+        let lines: Vec<&str> = counter.split('\n').collect();
+        let extra_h = (lines.len() - 1) as f32 * LINE_HEIGHT;
+        let text_width = lines
+            .iter()
+            .map(|line| font.string_width(line))
+            .max()
+            .unwrap_or(0);
+        if let Some(mut lay) = layout(&look, text_width, show_icon) {
+            lay.height += extra_h;
             m.set_dimensions(lay.width, lay.height);
             if look.background {
                 l.rect(
@@ -634,13 +647,20 @@ impl SimpleHud {
             } else {
                 look.shadow_no_background
             };
-            font.draw_to(l, &counter, lay.x, lay.y, color, shadow);
+            for (i, line) in lines.iter().enumerate() {
+                let y = lay.y + i as f32 * LINE_HEIGHT;
+                font.draw_to(l, line, lay.x, y, color, shadow);
+            }
             if let Some(s) = lay.after {
                 l.scale(s, s, 1.0);
             }
         } else {
-            let w = font.draw_to(l, &counter, 0.0, 0.0, color, look.shadow_no_background);
-            m.set_dimensions(w as f32, 9.0);
+            let mut w = 0;
+            for (i, line) in lines.iter().enumerate() {
+                let y = i as f32 * LINE_HEIGHT;
+                w = w.max(font.draw_to(l, line, 0.0, y, color, look.shadow_no_background));
+            }
+            m.set_dimensions(w as f32, 9.0 + extra_h);
         }
         let width = m.width;
         self.kind.after_render(&mut Rendered {
