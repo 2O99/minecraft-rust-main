@@ -342,6 +342,27 @@ impl Fetch for Offline {
     }
 }
 
+/// How often a profile is asked for again when the session service says
+/// "too many requests" (it answers for one profile about every half
+/// minute), and how long to wait each time, so the player's own skin is not
+/// lost to Steve's.
+const PROFILE_RETRIES: u32 = 3;
+const PROFILE_RETRY_WAIT: Duration = Duration::from_secs(15);
+
+/// One GET of a profile, asked again while the service answers 429.
+fn fetch_profile(fetch: &dyn Fetch, url: &str) -> io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        let (status, body) = fetch.get(url)?;
+        if status != 429 || tries == PROFILE_RETRIES {
+            return Ok(body);
+        }
+        tries += 1;
+        tracing::info!("The session service is busy; asking for {url} again soon");
+        std::thread::sleep(PROFILE_RETRY_WAIT);
+    }
+}
+
 /// `fillGameProfile(profile, false)`: the profile as the session service
 /// has it, properties unsigned (`?unsigned=true`); the profile unchanged
 /// when there is no answer, an error, or no such profile.
@@ -349,16 +370,21 @@ fn fill_profile_properties(profile: &GameProfile, fetch: &dyn Fetch) -> GameProf
     let Some(id) = &profile.id else {
         return profile.clone();
     };
-    let url = format!("{PROFILE_URL}{id}?unsigned=true");
-    let body = match fetch.get(&url) {
-        Ok((_, body)) => body,
-        Err(e) => {
-            tracing::warn!(
-                "Couldn't look up profile properties for {}: {e}",
-                profile.name
-            );
-            return profile.clone();
-        }
+    // The title screen's account list may have just looked the profile up:
+    // the session service would refuse to answer again so soon.
+    let known = crate::session::undashed_uuid(id).and_then(|u| crate::heads::known_profile(&u));
+    let body = match known {
+        Some(body) => body,
+        None => match fetch_profile(fetch, &format!("{PROFILE_URL}{id}?unsigned=true")) {
+            Ok(body) => body,
+            Err(e) => {
+                tracing::warn!(
+                    "Couldn't look up profile properties for {}: {e}",
+                    profile.name
+                );
+                return profile.clone();
+            }
+        },
     };
     let text = String::from_utf8_lossy(&body);
     if text.trim().is_empty() {
@@ -1320,6 +1346,28 @@ mod tests {
             r#"{{"id":"{ID}","name":"Tester","properties":[{{"name":"textures","value":"{value}"}}]}}"#
         );
         (200, body.into_bytes())
+    }
+
+    /// The title screen's account list looked the profile up a moment ago:
+    /// the session service, which would refuse a second look so soon, is
+    /// not asked again.
+    #[test]
+    fn a_profile_just_looked_up_is_not_asked_for_again() {
+        let id = "fedcba9876543210fedcba9876543210";
+        let value = encode_base64(payload(SKIN_URL, CAPE_URL).as_bytes());
+        let body = format!(
+            r#"{{"id":"{id}","name":"Other","properties":[{{"name":"textures","value":"{value}"}}]}}"#
+        );
+        crate::heads::remember_profile(id, body.into_bytes());
+        let fake = Fake::default();
+        let profile = GameProfile {
+            id: Some(id.into()),
+            name: "Other".into(),
+            properties: Vec::new(),
+        };
+        let filled = fill_profile_properties(&profile, &fake);
+        assert!(filled.properties.iter().any(|p| p.name == "textures"));
+        assert_eq!(fake.times(&format!("{PROFILE_URL}{id}?unsigned=true")), 0);
     }
 
     #[test]

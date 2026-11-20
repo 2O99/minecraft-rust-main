@@ -28,6 +28,34 @@ fn states() -> &'static Mutex<HashMap<String, State>> {
     STATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// The profiles the session service gave, by UUID: the game reads its own
+/// player's from here instead of asking again within the minute.
+fn profiles() -> &'static Mutex<HashMap<String, (std::time::Instant, Vec<u8>)>> {
+    static PROFILES: OnceLock<Mutex<HashMap<String, (std::time::Instant, Vec<u8>)>>> =
+        OnceLock::new();
+    PROFILES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// How long a looked-up profile is used again (the skin may change).
+const PROFILE_KEPT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The session service's answer for `uuid` (without dashes), when it was
+/// given in the last minutes.
+pub fn known_profile(uuid: &str) -> Option<Vec<u8>> {
+    let p = profiles().lock().unwrap_or_else(|e| e.into_inner());
+    p.get(uuid)
+        .filter(|(at, _)| at.elapsed() < PROFILE_KEPT)
+        .map(|(_, body)| body.clone())
+}
+
+/// Keep the session service's answer for `uuid`.
+pub(crate) fn remember_profile(uuid: &str, body: Vec<u8>) {
+    profiles()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(uuid.to_string(), (std::time::Instant::now(), body));
+}
+
 fn cache_file(game_dir: &Path, uuid: &str) -> PathBuf {
     game_dir.join("cheatbreaker-heads").join(format!("{uuid}.png"))
 }
@@ -87,6 +115,7 @@ fn download(uuid: &str) -> Option<RgbaImage> {
             _ => return None,
         }
     };
+    remember_profile(uuid, profile.clone());
     let (status, png) = http.get_bytes(&skin_url(&profile)?).ok()?;
     if status != 200 {
         return None;
