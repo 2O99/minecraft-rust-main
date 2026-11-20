@@ -11,6 +11,7 @@ pub mod chat;
 pub mod clock;
 pub mod combat;
 pub mod combo_counter;
+pub mod coordinates;
 pub mod cps;
 pub mod fps;
 pub mod hit_fix;
@@ -391,6 +392,7 @@ pub fn play(ops: &[DrawOp], l: &mut mc_render::DrawList, ctx: &mut crate::gui::C
 /// The ported mods, built in `playerMods` order.
 pub fn build() -> Vec<Module> {
     vec![
+        coordinates::module(),
         toggle_sprint::module(),
         potion_effects::module(),
         armor_status::module(),
