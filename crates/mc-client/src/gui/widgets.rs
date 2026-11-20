@@ -588,6 +588,11 @@ pub fn allowed_char(c: char) -> bool {
     c != '\u{a7}' && c >= ' ' && c != '\u{7f}'
 }
 
+/// Alt (left, or the right one that is AltGr) is held: `LMENU` or `RMENU`.
+fn alt_held(ctx: &Ctx) -> bool {
+    ctx.keys_held.contains(&56) || ctx.keys_held.contains(&184)
+}
+
 /// `ChatAllowedCharacters.filerAllowedCharacters`.
 pub fn filter_allowed(s: &str) -> String {
     s.chars().filter(|c| allowed_char(*c)).collect()
@@ -831,7 +836,11 @@ impl TextField {
                     }
                     true
                 }
-                Some(c) if allowed_char(c) && !ctrl => {
+                // Ctrl alone gives the plain letter (Ctrl+S is "s"), not
+                // something to type; AltGr, which Windows sends as Ctrl and
+                // Alt together, types its symbol (`?` is AltGr+W and `/`
+                // AltGr+Q on a Brazilian layout without their own key).
+                Some(c) if allowed_char(c) && (!ctrl || alt_held(ctx)) => {
                     if self.enabled {
                         self.write(&c.to_string());
                     }
