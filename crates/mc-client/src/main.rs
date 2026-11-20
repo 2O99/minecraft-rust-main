@@ -1340,6 +1340,11 @@ impl App {
             self.audio.play_client("message", 1.0);
         }
         self.print_chat(c);
+        // The 600 Client's MiniFeast: an announced mini-feast gets its
+        // predicted spot, printed under the announcement.
+        if let Some(line) = mc_client::cb::mods::minifeast::on_chat(&self.cb.modules, &text) {
+            self.print_chat(&Component::text(line));
+        }
     }
 
     /// `ingameGUI.getChatGUI().func_146245_b()` when CheatBreaker's Chat

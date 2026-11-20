@@ -18,6 +18,7 @@ pub mod hit_fix;
 pub mod key_strokes;
 pub mod keymod;
 pub mod memory_usage;
+pub mod minifeast;
 // pub mod pack_display;
 // pub mod ping;
 pub mod player_list;
@@ -76,10 +77,11 @@ pub const KEYMOD: &str = "Keymod";
 pub const HIT_FIX: &str = "Hit Fix";
 pub const VIGNETTE: &str = "Vignette";
 pub const TIME_CHANGER: &str = "Time Changer";
+pub const MINIFEAST: &str = "MiniFeast";
 
 /// `ModuleManager.playerMods` followed by `staffMods`, by name: the order
 /// `ConfigManager.writeProfile` writes their sections in.
-pub const JAVA_ORDER: [&str; 51] = [
+pub const JAVA_ORDER: [&str; 52] = [
     COORDINATES,
     MINIMAP,
     TOGGLE_SPRINT,
@@ -121,6 +123,7 @@ pub const JAVA_ORDER: [&str; 51] = [
     HIT_FIX,
     VIGNETTE,
     TIME_CHANGER,
+    MINIFEAST,
     // staffMods: never ported, their sections only kept.
     "xray",
     "nametags",
@@ -423,6 +426,7 @@ pub fn build() -> Vec<Module> {
         hit_fix::module(),
         vignette::module(),
         time_changer::module(),
+        minifeast::module(),
     ]
 }
 
