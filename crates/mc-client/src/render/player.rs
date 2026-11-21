@@ -569,10 +569,10 @@ pub fn render_other_player(
     // func_145748_c_().getFormattedText(): EntityPlayer's
     // getFormattedCommandSenderName, the name in its scoreboard team's
     // prefix and suffix (how servers colour names), and a reset.
-    let formatted = game
-        .remote
-        .as_ref()
-        .map_or_else(|| p.name.clone(), |r| r.scoreboard.format_player_name(&p.name));
+    let formatted = game.remote.as_ref().map_or_else(
+        || p.name.clone(),
+        |r| r.scoreboard.format_player_name(&p.name),
+    );
     let name = format!("{formatted}\u{a7}r");
     render_name_tag(
         t,
@@ -753,11 +753,7 @@ fn dragon_wing(f: f32) -> (ModelRenderer, ModelRenderer) {
     tip.add_box(-56.0, 0.0, 2.0, 56, 0, 56, 0.0);
     // ModelDragon's beat, tilted down behind the back so the skin shows,
     // and flapping gently.
-    wing.rotate_angle = [
-        0.75 - cos(f) * 0.2,
-        0.25,
-        (sin(f) + 0.125) * 0.45 + 0.05,
-    ];
+    wing.rotate_angle = [0.75 - cos(f) * 0.2, 0.25, (sin(f) + 0.125) * 0.45 + 0.05];
     tip.rotate_angle = [0.0, 0.0, -(sin(f + 2.0) + 0.5) * 0.75];
     (wing, tip)
 }
@@ -960,7 +956,12 @@ pub fn render_model(
         model.render_cloak(t, scale);
         t.pop();
     }
-    if let Some(wings) = rc.cosmetics.wings.clone().filter(|_| look.local && !p.invisible) {
+    if let Some(wings) = rc
+        .cosmetics
+        .wings
+        .clone()
+        .filter(|_| look.local && !p.invisible)
+    {
         let (texture, _, _) = rc.texture(&crate::cb::cosmetics::wings_texture(&wings));
         t.bind(texture);
         t.set_color(1.0, 1.0, 1.0, 1.0);

@@ -114,7 +114,18 @@ pub fn render_tile_entities(
         return;
     }
     CHEST_MODELS.with_borrow_mut(|(small, large)| {
-        render_tile_entities_with(t, rc, game, list, origin, partial, frustum, max_distance, small, large)
+        render_tile_entities_with(
+            t,
+            rc,
+            game,
+            list,
+            origin,
+            partial,
+            frustum,
+            max_distance,
+            small,
+            large,
+        )
     });
 }
 
@@ -146,7 +157,9 @@ fn render_tile_entities_with(
             continue;
         }
         // The FPS Boost's "Tile Entity Distance".
-        if max_distance > 0.0 && dx * dx + dy * dy + dz * dz > f64::from(max_distance * max_distance) {
+        if max_distance > 0.0
+            && dx * dx + dy * dy + dz * dz > f64::from(max_distance * max_distance)
+        {
             continue;
         }
         // The block, and the other half of a pair on the +X or +Z side.

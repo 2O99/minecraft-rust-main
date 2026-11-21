@@ -57,7 +57,9 @@ pub(crate) fn remember_profile(uuid: &str, body: Vec<u8>) {
 }
 
 fn cache_file(game_dir: &Path, uuid: &str) -> PathBuf {
-    game_dir.join("cheatbreaker-heads").join(format!("{uuid}.png"))
+    game_dir
+        .join("cheatbreaker-heads")
+        .join(format!("{uuid}.png"))
 }
 
 /// The face of a skin: the head's front (8, 8) with the hat (40, 8) over
@@ -91,7 +93,12 @@ fn skin_url(profile: &[u8]) -> Option<String> {
         .as_str()?;
     let textures: serde_json::Value =
         serde_json::from_slice(&crate::skins::decode_base64(value)).ok()?;
-    Some(textures.pointer("/textures/SKIN/url")?.as_str()?.to_string())
+    Some(
+        textures
+            .pointer("/textures/SKIN/url")?
+            .as_str()?
+            .to_string(),
+    )
 }
 
 /// How often to ask again when the session service says "too many
@@ -152,9 +159,7 @@ pub fn request(game_dir: &Path, uuid: &str) {
             match face {
                 Some(f) => s.insert(uuid, State::Ready(f)),
                 // Keep the saved face, if it was shown.
-                None if matches!(s.get(&uuid), Some(State::Pending)) => {
-                    s.insert(uuid, State::Done)
-                }
+                None if matches!(s.get(&uuid), Some(State::Pending)) => s.insert(uuid, State::Done),
                 None => None,
             };
         });

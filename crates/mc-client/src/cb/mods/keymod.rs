@@ -313,8 +313,16 @@ impl Keymod {
                 self.motion = (0.0, 0.0, 0.0);
             }
         }
-        self.offset.0 = step(self.offset.0, self.target.0, s.float(CIRCLE_SMOOTH_X) * frames);
-        self.offset.1 = step(self.offset.1, self.target.1, s.float(CIRCLE_SMOOTH_Y) * frames);
+        self.offset.0 = step(
+            self.offset.0,
+            self.target.0,
+            s.float(CIRCLE_SMOOTH_X) * frames,
+        );
+        self.offset.1 = step(
+            self.offset.1,
+            self.target.1,
+            s.float(CIRCLE_SMOOTH_Y) * frames,
+        );
     }
 
     /// `onClick`: a left click counts, and starts every part's pulse at
@@ -478,7 +486,12 @@ fn ring(l: &mut DrawList, cx: f32, cy: f32, radius: f32, half: f32, argb: u32) {
     };
     for i in 0..SEGMENTS {
         l.quad(
-            [at(i, inner), at(i, outer), at(i + 1, outer), at(i + 1, inner)],
+            [
+                at(i, inner),
+                at(i, outer),
+                at(i + 1, outer),
+                at(i + 1, inner),
+            ],
             [[0.0; 2]; 4],
             [c; 4],
         );
@@ -569,7 +582,13 @@ mod tests {
         assert_eq!(s.float(CIRCLE_SMOOTH_Y), 0.9);
         assert!(s.bool(TEXT_SHADOW));
         assert!(!s.bool(CPS_SHADOW) && !s.bool(WASD_SHADOW));
-        for on in [TEXT_PULSE, SIDEBAR_PULSE, DIVIDER_PULSE, CIRCLE_PULSE, CPS_PULSE] {
+        for on in [
+            TEXT_PULSE,
+            SIDEBAR_PULSE,
+            DIVIDER_PULSE,
+            CIRCLE_PULSE,
+            CPS_PULSE,
+        ] {
             assert_eq!(s.get(on).value, Value::Bool(false));
         }
     }
@@ -606,7 +625,11 @@ mod tests {
         for i in 2..20 {
             k.update_mouse(&s, 1.0, 1.0, false, f * i);
         }
-        assert!((k.offset.0 - 6.0 * FRAME_MS / f as f32).abs() < 0.01, "{:?}", k.offset);
+        assert!(
+            (k.offset.0 - 6.0 * FRAME_MS / f as f32).abs() < 0.01,
+            "{:?}",
+            k.offset
+        );
         // A fling is held to the range.
         for i in 20..40 {
             k.update_mouse(&s, 50.0, -50.0, false, f * i);
@@ -635,8 +658,18 @@ mod tests {
         run(&mut slow, &s, 0, 17, 400, 60.0);
         run(&mut fast, &s, 0, 1, 400, 60.0);
         assert!(slow.offset.0 > 4.0, "{:?}", slow.offset);
-        assert!((slow.offset.0 - fast.offset.0).abs() < 0.5, "{:?} {:?}", slow.offset, fast.offset);
-        assert!((slow.offset.1 - fast.offset.1).abs() < 0.5, "{:?} {:?}", slow.offset, fast.offset);
+        assert!(
+            (slow.offset.0 - fast.offset.0).abs() < 0.5,
+            "{:?} {:?}",
+            slow.offset,
+            fast.offset
+        );
+        assert!(
+            (slow.offset.1 - fast.offset.1).abs() < 0.5,
+            "{:?} {:?}",
+            slow.offset,
+            fast.offset
+        );
     }
 
     #[test]

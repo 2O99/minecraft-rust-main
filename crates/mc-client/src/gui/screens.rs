@@ -65,7 +65,6 @@ pub fn optifine_page(ctx: &Ctx, id: i32) -> Action {
 /// `CBOldMenu` / `VanillaMenu`.
 pub fn title_screen(t: MenuType) -> Option<Box<dyn Screen>> {
     match t {
-        MenuType::Main => Some(Box::new(super::cb_menu::MainMenu::new())),
-        MenuType::Old | MenuType::Vanilla => None,
+        t => Some(Box::new(super::cb_menu::MainMenu::styled(t))),
     }
 }
