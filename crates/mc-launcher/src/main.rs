@@ -22,6 +22,7 @@ mod view;
 
 use mc_client::accounts::{self, Account, AccountStore};
 use mc_client::auth::{AuthError, DeviceCode, Step};
+use mc_client::memory;
 use mc_launcher::install::{
     self, CpuProfile, DevSource, Fetch, Game, Http, Layout, Source, Stage, Summary,
 };
@@ -120,6 +121,10 @@ pub struct State {
     /// "CPU Optimization": what the game is started with.
     pub cpu_profile: CpuProfile,
     pub cpu: CpuInfo,
+    /// "Memory (RAM)": what the game is started with (`--maxMemory`), in MB.
+    pub memory_mb: u64,
+    /// The physical memory, in MB, which bounds it.
+    pub physical_mb: u64,
 }
 
 /// The processor, as the settings show it.
@@ -310,6 +315,7 @@ struct Job {
     repair: bool,
     launch: bool,
     cpu_profile: CpuProfile,
+    memory_mb: u64,
     offline: bool,
 }
 
@@ -352,7 +358,7 @@ fn run_job(job: Job) {
     }
 
     send(Msg::Task(Task::Starting));
-    let mut child = match install::launch(&job.layout, &job.game, job.cpu_profile) {
+    let mut child = match install::launch(&job.layout, &job.game, job.cpu_profile, job.memory_mb) {
         Ok(c) => c,
         Err(e) => return send(Msg::Failed(format!("{}: {e}", w.err_start))),
     };
@@ -414,6 +420,19 @@ fn save_cpu_profile(root: &Path, p: CpuProfile) {
     save_setting(root, "cpuProfile", p.as_str().into());
 }
 
+/// "Memory (RAM)" in MB: the saved value kept in this machine's range, or a
+/// quarter of the physical memory until one is picked.
+fn load_memory(root: &Path, physical_mb: u64) -> u64 {
+    read_settings(root)["memoryMb"]
+        .as_u64()
+        .map(|mb| memory::clamp(mb, physical_mb))
+        .unwrap_or_else(|| memory::default_mb(physical_mb))
+}
+
+fn save_memory(root: &Path, mb: u64) {
+    save_setting(root, "memoryMb", mb.into());
+}
+
 /// The window and what is drawn into it.
 struct Win {
     window: Window,
@@ -469,6 +488,7 @@ impl App {
         let _ = install::carry_accounts(&layout);
         let accounts = AccountStore::load(&layout.game_dir);
         let account = accounts.active_account().cloned();
+        let physical_mb = memory::physical_mb();
         let now = Instant::now();
         let app = App {
             st: State {
@@ -484,6 +504,8 @@ impl App {
                 game_dir: layout.game_dir.clone(),
                 cpu_profile: load_cpu_profile(&layout.root),
                 cpu: CpuInfo::detect(),
+                memory_mb: load_memory(&layout.root, physical_mb),
+                physical_mb,
             },
             an: Anim::default(),
             layout,
@@ -762,6 +784,16 @@ impl App {
                     save_cpu_profile(&self.layout.root, p);
                 }
             }
+            Hit::MemoryLess | Hit::MemoryMore => {
+                let step = memory::STEP_MB as i64;
+                let delta = if hit == Hit::MemoryLess { -step } else { step };
+                let mb = (self.st.memory_mb as i64 + delta).max(0) as u64;
+                let mb = memory::clamp(mb, self.st.physical_mb);
+                if mb != self.st.memory_mb {
+                    self.st.memory_mb = mb;
+                    save_memory(&self.layout.root, mb);
+                }
+            }
             Hit::Repair => {
                 self.close_modal();
                 self.start_job(true, false);
@@ -816,6 +848,7 @@ impl App {
             repair,
             launch,
             cpu_profile: self.st.cpu_profile,
+            memory_mb: self.st.memory_mb,
             offline: self.offline,
         };
         std::thread::spawn(move || run_job(job));
@@ -1219,6 +1252,8 @@ fn snapshot(
             name: "Intel(R) Core(TM) i5-14600KF (6P + 8E)".into(),
             auto: CpuProfile::IntelHybrid,
         },
+        memory_mb: 4096,
+        physical_mb: 32 * 1024,
     };
     let mut an = Anim::default();
     let busy = |task, progress| {
@@ -1395,6 +1430,8 @@ mod tests {
                 name: String::new(),
                 auto: CpuProfile::Default,
             },
+            memory_mb: 2048,
+            physical_mb: 8192,
         }
     }
 
@@ -1488,8 +1525,16 @@ mod tests {
         assert_eq!(load_cpu_profile(&root), CpuProfile::Auto);
         save_cpu_profile(&root, CpuProfile::IntelHybrid);
         assert_eq!(read_settings(&root)["x"], 1, "unknown keys kept");
+        // Memory: a quarter until picked, then kept in this machine's range.
+        assert_eq!(load_memory(&root, 16 * 1024), 4096);
+        save_memory(&root, 6144);
+        assert_eq!(load_memory(&root, 16 * 1024), 6144);
+        assert_eq!(load_memory(&root, 8 * 1024), 6144);
+        assert_eq!(load_memory(&root, 4 * 1024), 2048, "a smaller PC");
+        assert_eq!(read_settings(&root)["x"], 1, "still kept");
         std::fs::write(root.join(SETTINGS), "not json").unwrap();
         assert!(load_close_on_launch(&root));
+        assert_eq!(load_memory(&root, 16 * 1024), 4096);
         let _ = std::fs::remove_dir_all(&root);
     }
 

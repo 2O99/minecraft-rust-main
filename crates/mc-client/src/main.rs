@@ -128,6 +128,9 @@ struct Options {
     /// `--cpuProfile auto|x3d|intel|default` (the launcher's "CPU
     /// Optimization"); none is `default`, which changes nothing.
     cpu_profile: mc_client::cpu_profile::CpuProfile,
+    /// `--maxMemory <MB>` (the launcher's "Memory (RAM)"); see
+    /// `mc_client::memory`.
+    max_memory_mb: Option<u64>,
 }
 
 /// A key or mouse button held in capture mode.
@@ -240,6 +243,7 @@ impl Options {
             inputs: Vec::new(),
             skin_fixtures: None,
             cpu_profile: mc_client::cpu_profile::CpuProfile::Default,
+            max_memory_mb: None,
         };
         let mut args = std::env::args().skip(1);
         let floats = |s: String, n: usize| -> Result<Vec<f32>, String> {
@@ -340,6 +344,13 @@ impl Options {
                     o.cpu_profile = mc_client::cpu_profile::CpuProfile::parse(&v)
                         .ok_or_else(|| format!("unknown --cpuProfile `{v}`"))?;
                 }
+                "--maxMemory" => {
+                    let v = val()?;
+                    o.max_memory_mb = Some(
+                        mc_client::memory::parse_mb(&v)
+                            .ok_or_else(|| format!("bad --maxMemory `{v}` (megabytes)"))?,
+                    );
+                }
                 "--help" | "-h" => {
                     return Err("usage: mc-client [--gameDir dir] [--assetsDir dir] \
                                 [--assetIndex name] [--username name] \
@@ -347,6 +358,7 @@ impl Options {
                                 [--world <dir> [--save] | --server host[:port]] [--radius N] \
                                 [--pos x,y,z] [--rot yaw,pitch] [--size WxH] [--time ticks] \
                                 [--skin-fixtures dir] [--cpuProfile auto|x3d|intel|default] \
+                                [--maxMemory MB] \
                                 [--screenshot out.png [--delay ms] [--wait ms] [--mouse x,y] \
                                 [--click x,y | --key NAME | --hold NAME,ms | --press NAME \
                                 | --release NAME | --move x,y | --type TEXT \
@@ -4707,6 +4719,7 @@ fn main() {
     // Before any other thread starts: the process's CPU Sets are the
     // default of every thread created after, and this is the game thread.
     mc_client::cpu_profile::install(opts.cpu_profile);
+    mc_client::memory::install(opts.max_memory_mb);
     let event_loop = EventLoop::new().expect("failed to create event loop");
     let mut app = App::new(opts);
     event_loop.run_app(&mut app).expect("event loop failed");

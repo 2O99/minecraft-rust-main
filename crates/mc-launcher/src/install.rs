@@ -753,9 +753,10 @@ pub fn summary(layout: &Layout, source: &dyn Source, game: &Game) -> Summary {
 
 /// The client on `layout`'s files, as Mojang's launcher starts a game: in
 /// the game directory, with `--gameDir`, `--assetsDir` and `--assetIndex`,
-/// and the settings' CPU profile (`--cpuProfile`). The jar's resources
-/// come through `MC_ASSETS`.
-pub fn command(layout: &Layout, game: &Game, cpu: CpuProfile) -> Command {
+/// and the settings' CPU profile (`--cpuProfile`) and memory in megabytes
+/// (`--maxMemory`, see `mc_client::memory`). The jar's resources come
+/// through `MC_ASSETS`.
+pub fn command(layout: &Layout, game: &Game, cpu: CpuProfile, memory_mb: u64) -> Command {
     let mut cmd = Command::new(layout.client_exe());
     cmd.current_dir(&layout.game_dir)
         .arg("--gameDir")
@@ -766,6 +767,8 @@ pub fn command(layout: &Layout, game: &Game, cpu: CpuProfile) -> Command {
         .arg(&game.index_id)
         .arg("--cpuProfile")
         .arg(cpu.as_str())
+        .arg("--maxMemory")
+        .arg(memory_mb.to_string())
         .env("MC_ASSETS", layout.resources())
         // Plain text in the log: the client's log colours it otherwise.
         .env("NO_COLOR", "1");
@@ -775,11 +778,11 @@ pub fn command(layout: &Layout, game: &Game, cpu: CpuProfile) -> Command {
 /// Start the client ([`command`]) without a console window, its output
 /// going to `logs\client.log` in the game directory. The session is the
 /// one its account file names as last played.
-pub fn launch(layout: &Layout, game: &Game, cpu: CpuProfile) -> io::Result<Child> {
+pub fn launch(layout: &Layout, game: &Game, cpu: CpuProfile, memory_mb: u64) -> io::Result<Child> {
     let logs = layout.logs();
     std::fs::create_dir_all(&logs)?;
     let log = std::fs::File::create(logs.join("client.log"))?;
-    let mut cmd = command(layout, game, cpu);
+    let mut cmd = command(layout, game, cpu, memory_mb);
     cmd.stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
@@ -1064,7 +1067,7 @@ mod tests {
         assert_eq!(names, ["assets"], "nothing of the launcher's there");
         assert!(summary(&layout, &Carried, &game).ready);
 
-        let cmd = command(&layout, &game, CpuProfile::IntelHybrid);
+        let cmd = command(&layout, &game, CpuProfile::IntelHybrid, 4096);
         assert_eq!(cmd.get_program(), exe.as_os_str());
         assert_eq!(cmd.get_current_dir(), Some(gd.as_path()));
         let assets = gd.join("assets");
@@ -1080,6 +1083,8 @@ mod tests {
                 std::ffi::OsStr::new("1.7.10"),
                 std::ffi::OsStr::new("--cpuProfile"),
                 std::ffi::OsStr::new("intel"),
+                std::ffi::OsStr::new("--maxMemory"),
+                std::ffi::OsStr::new("4096"),
             ]
         );
         let resources = layout.resources();
