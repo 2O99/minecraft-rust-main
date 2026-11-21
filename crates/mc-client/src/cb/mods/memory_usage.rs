@@ -2,8 +2,9 @@
 //!
 //! Java shows `(totalMemory - freeMemory) * 100 / maxMemory` of its heap.
 //! The port has no heap: it shows the memory the process holds for itself
-//! (its private bytes) against a quarter of the physical memory, the JVM's
-//! default maximum heap.
+//! (its private bytes) against the launcher's "Memory (RAM)" (`--maxMemory`)
+//! or, without it, a quarter of the physical memory, the JVM's default
+//! maximum heap (see [`crate::memory`]).
 
 use super::simple::{self, Exclusion, Java, Kind, View};
 use crate::cb::module::Module;
@@ -38,10 +39,10 @@ fn used_bytes() -> Option<u64> {
     counters().map(|(used, _)| used)
 }
 
-/// What `Runtime.maxMemory` would be: a quarter of the physical memory.
+/// What `Runtime.maxMemory` would be: `--maxMemory`, or a quarter of the
+/// physical memory.
 fn max_bytes() -> u64 {
-    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MAX.get_or_init(|| physical_bytes().unwrap_or(0) / 4)
+    crate::memory::max_bytes()
 }
 
 /// The process's private bytes and its working set.
@@ -65,18 +66,6 @@ fn counters() -> Option<(u64, u64)> {
     }
 }
 
-#[cfg(windows)]
-fn physical_bytes() -> Option<u64> {
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    // SAFETY: the status is plain data with its length set, as the call
-    // requires.
-    unsafe {
-        let mut m: MEMORYSTATUSEX = std::mem::zeroed();
-        m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
-        (GlobalMemoryStatusEx(&mut m) != 0).then_some(m.ullTotalPhys)
-    }
-}
-
 /// A `/proc` field in kilobytes, as bytes.
 #[cfg(not(windows))]
 fn proc_kb(file: &str, field: &str) -> Option<u64> {
@@ -94,11 +83,6 @@ fn proc_kb(file: &str, field: &str) -> Option<u64> {
 fn counters() -> Option<(u64, u64)> {
     let used = proc_kb("/proc/self/status", "RssAnon:")?;
     Some((used, proc_kb("/proc/self/status", "VmRSS:").unwrap_or(used)))
-}
-
-#[cfg(not(windows))]
-fn physical_bytes() -> Option<u64> {
-    proc_kb("/proc/meminfo", "MemTotal:")
 }
 
 impl Kind for MemoryUsage {

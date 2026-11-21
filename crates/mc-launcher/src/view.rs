@@ -49,6 +49,9 @@ pub enum Hit {
     CloseOnLaunch,
     /// A "CPU Optimization" choice, by its place in `CpuProfile::ALL`.
     Cpu(u8),
+    /// "Memory (RAM)": a step down or up.
+    MemoryLess,
+    MemoryMore,
     OpenFolder,
     Repair,
     CopyCode,
@@ -929,6 +932,66 @@ fn toggle(p: &mut Painter, an: &Anim, r: Rect) {
     );
 }
 
+/// Megabytes as the settings show them: "4 GB", "4.5 GB".
+pub fn gigabytes(mb: u64) -> String {
+    if mb % 1024 == 0 {
+        format!("{} GB", mb / 1024)
+    } else {
+        format!("{:.1} GB", mb as f64 / 1024.0)
+    }
+}
+
+/// "Memory (RAM)": `-`, the amount and `+` in `r`, with a bar under them
+/// showing where it sits in this machine's range.
+fn memory_control(p: &mut Painter, st: &State, an: &Anim, r: Rect) {
+    let (min, max) = mc_client::memory::range(st.physical_mb);
+    let b = r.h;
+    let less = Rect::new(r.x, r.y, b, b);
+    let more = Rect::new(r.right() - b, r.y, b, b);
+    for (hit, button, enabled) in [
+        (Hit::MemoryLess, less, st.memory_mb > min),
+        (Hit::MemoryMore, more, st.memory_mb < max),
+    ] {
+        if enabled {
+            p.hit(hit, button);
+        }
+        let h = if enabled { an.hover(hit) } else { 0.0 };
+        let button = if enabled && an.down(hit) {
+            button.grow(-1.0)
+        } else {
+            button
+        };
+        p.fill(button, 8.0, Color::WHITE.alpha(0.06 + 0.08 * h));
+        p.stroke(button, 8.0, 1.0, LINE);
+        let ink = if enabled {
+            TEXT.alpha(0.8 + 0.2 * h)
+        } else {
+            TEXT.alpha(0.25)
+        };
+        let (cx, cy) = (button.cx(), button.cy());
+        p.line(cx - 5.0, cy, cx + 5.0, cy, 1.6, ink);
+        if hit == Hit::MemoryMore {
+            p.line(cx, cy - 5.0, cx, cy + 5.0, 1.6, ink);
+        }
+    }
+    let label = gigabytes(st.memory_mb);
+    p.centered(Face::Bold, 14.0, r.cx(), r.cy(), &label, TEXT, 0.0);
+    let track = Rect::new(r.x, r.bottom() + 8.0, r.w, 4.0);
+    p.fill(track, 2.0, Color::WHITE.alpha(0.1));
+    let t = if max > min {
+        (st.memory_mb.saturating_sub(min)) as f32 / (max - min) as f32
+    } else {
+        1.0
+    };
+    if t > 0.0 {
+        p.fill(
+            Rect::new(track.x, track.y, (track.w * t).max(track.h), track.h),
+            2.0,
+            ACCENT,
+        );
+    }
+}
+
 /// A setting: its name and what it does, wrapped to `max`.
 fn setting(p: &mut Painter, x: f32, y: f32, max: f32, name: &str, hint: &str) {
     p.text(Face::Medium, 14.5, x, y + 18.0, name, TEXT, 0.0);
@@ -1044,8 +1107,12 @@ fn settings(p: &mut Painter, st: &State, an: &Anim) {
     let cpu_w = pw - 56.0 - left_w - gap;
     let path = st.game_dir.display().to_string();
     let path = p.fit(Face::Regular, 12.5, &path, text_w);
+    let memory_hint = w
+        .memory_hint
+        .replace("{}", &format!("{:.0}", st.physical_mb as f64 / 1024.0));
     let rows = [
         (w.close_on_launch, w.close_on_launch_hint),
+        (w.memory, memory_hint.as_str()),
         (w.game_folder, path.as_str()),
         (w.repair, w.repair_hint),
     ];
@@ -1086,7 +1153,13 @@ fn settings(p: &mut Painter, st: &State, an: &Anim) {
                 an,
                 Rect::new(right - 46.0, y + h / 2.0 - 9.0, 46.0, 26.0),
             ),
-            1 => ghost(p, an, Hit::OpenFolder, button, w.open, true),
+            1 => memory_control(
+                p,
+                st,
+                an,
+                Rect::new(right - 122.0, y + h / 2.0 - 16.0, 122.0, 30.0),
+            ),
+            2 => ghost(p, an, Hit::OpenFolder, button, w.open, true),
             _ => ghost(p, an, Hit::Repair, button, w.repair_button, idle),
         }
         y += h + 22.0;

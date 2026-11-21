@@ -23,6 +23,7 @@ pub mod http;
 pub mod i18n;
 pub mod keys;
 pub mod level;
+pub mod memory;
 pub mod mouse;
 pub mod net;
 pub mod of_options;
