@@ -2643,9 +2643,7 @@ impl App {
         // CheatBreaker's TickEvent, before the screen's input and update.
         self.cb_tick();
         // An emote is seen from the front, and the view comes back after.
-        self.cb
-            .cosmetics
-            .tick(self.clock_ms, &mut self.third_person);
+        self.cb.cosmetics.tick(self.clock_ms, &mut self.third_person);
         self.tick_looks();
         if let Some((mut ctx, screens)) = ctx!(self)
             && let Some(top) = screens.last_mut()
@@ -2771,7 +2769,10 @@ impl App {
             .is_some_and(|m| m.enabled);
         mc_client::cb::mods::hit_fix::publish(hit_fix);
         // The Time Changer: the time the sky and the light show.
-        let daylight = self.session.as_ref().is_some_and(|s| s.game.daylight_cycle);
+        let daylight = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.game.daylight_cycle);
         let (sky_time, horizon) = mc_client::cb::mods::time_changer::tick(&mut self.cb, daylight);
         if let Some(s) = self.session.as_mut() {
             s.game.effects.cb = particles;
@@ -4442,9 +4443,7 @@ impl ApplicationHandler for App {
         #[cfg(windows)]
         let attrs = {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attrs.with_taskbar_icon(
-                akeno_icon().or_else(|| window_icon(assets, "icons/icon_32x32.png")),
-            )
+            attrs.with_taskbar_icon(akeno_icon().or_else(|| window_icon(assets, "icons/icon_32x32.png")))
         };
         let window = Arc::new(
             event_loop
