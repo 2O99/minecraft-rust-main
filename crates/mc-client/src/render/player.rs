@@ -14,7 +14,7 @@ use mc_core::{JavaRandom, MathHelper};
 use mc_item::ItemStack;
 use mc_item::tool::{self, UseAction};
 use mc_render::tess::{AlphaTest, TessState};
-use mc_render::{ModelBiped, Tess, TessBlend, TextureId, VanillaFont};
+use mc_render::{ModelBiped, ModelRenderer, Tess, TessBlend, TextureId, VanillaFont};
 use std::f32::consts::PI;
 
 /// `textures/entity/steve.png`
@@ -110,6 +110,9 @@ pub struct PlayerLook {
     pub cape: Option<String>,
     /// `getCommandSenderName().equals("deadmau5") && func_152123_o()`
     pub ears: bool,
+    /// The player on this client, who wears CheatBreaker's cosmetics
+    /// ([`RenderCtx::cosmetics`]).
+    pub local: bool,
 }
 
 impl PlayerLook {
@@ -129,19 +132,23 @@ impl PlayerLook {
                 .filter(|_| !invisible && !hides_cape(player_flags))
                 .map(str::to_string),
             ears: name == "deadmau5" && textures.has_skin(),
+            local: false,
         }
     }
 
     /// The client player.
     pub fn of(game: &Game, show_capes: bool) -> Self {
         let p = &game.entity;
-        Self::new(
-            &p.textures,
-            &game.username,
-            show_capes,
-            p.is_invisible(),
-            p.player_flags,
-        )
+        Self {
+            local: true,
+            ..Self::new(
+                &p.textures,
+                &game.username,
+                show_capes,
+                p.is_invisible(),
+                p.player_flags,
+            )
+        }
     }
 
     /// Another player.
@@ -728,6 +735,62 @@ fn render_stuck_arrows(
     }
 }
 
+/// One dragon wing (`ModelDragon.wing` with its `wingTip`), on a
+/// `256 × 256` texture laid out like the ender dragon's, posed for the
+/// flap `f` (radians through the beat).
+fn dragon_wing(f: f32) -> (ModelRenderer, ModelRenderer) {
+    let (sin, cos) = (MathHelper::sin, MathHelper::cos);
+    let mut wing = ModelRenderer::new(256, 256, 0, 0);
+    wing.set_texture_offset(112, 88);
+    wing.add_box(-56.0, -4.0, -4.0, 56, 8, 8, 0.0);
+    wing.set_texture_offset(-56, 88);
+    wing.add_box(-56.0, 0.0, 2.0, 56, 0, 56, 0.0);
+    let mut tip = ModelRenderer::new(256, 256, 0, 0);
+    tip.set_rotation_point(-56.0, 0.0, 0.0);
+    tip.set_texture_offset(112, 136);
+    tip.add_box(-56.0, -2.0, -2.0, 56, 4, 4, 0.0);
+    tip.set_texture_offset(-56, 144);
+    tip.add_box(-56.0, 0.0, 2.0, 56, 0, 56, 0.0);
+    // ModelDragon's beat, tilted down behind the back so the skin shows,
+    // and flapping gently.
+    wing.rotate_angle = [
+        0.75 - cos(f) * 0.2,
+        0.25,
+        (sin(f) + 0.125) * 0.45 + 0.05,
+    ];
+    tip.rotate_angle = [0.0, 0.0, -(sin(f + 2.0) + 0.5) * 0.75];
+    (wing, tip)
+}
+
+/// CheatBreaker's dragon wings on the player's back: both of the dragon's
+/// wings, scaled down, flapping slowly (`age` is `ticksExisted +
+/// partial`), lower while sneaking. `scale` is the model's (1/16).
+fn render_wings(t: &mut Tess, age: f32, sneak: bool, scale: f32) {
+    let f = age * 0.09;
+    let (wing, tip) = dragon_wing(f);
+    t.push();
+    // Between the shoulder blades, just behind the body.
+    t.translate(0.0, if sneak { 0.2 } else { 0.125 }, 0.14);
+    if sneak {
+        t.rotate(28.6, 1.0, 0.0, 0.0);
+    }
+    let size = 0.15;
+    t.scale(size, size, size);
+    for side in [1.0f32, -1.0] {
+        t.push();
+        t.scale(side, 1.0, 1.0);
+        t.translate(-12.0 * scale, 0.0, 0.0);
+        wing.post_render(t, scale);
+        let mut bare = wing.clone();
+        bare.rotation_point = [0.0; 3];
+        bare.rotate_angle = [0.0; 3];
+        bare.render(t, scale);
+        tip.render(t, scale);
+        t.pop();
+    }
+    t.pop();
+}
+
 /// `RendererLivingEntity.doRender` from `rotateCorpse` on, for a player
 /// whose feet are at the origin: the model in its skin, its armor, the
 /// helmet block, deadmau5's ears, the cape, the held item and the hurt
@@ -788,8 +851,20 @@ pub fn render_model(
     t.translate(0.0, -24.0 * scale - 0.007_812_5, 0.0);
 
     // renderModel: an invisible entity only sets the rotation angles.
+    // The emote playing poses the body over setRotationAngles.
+    let emote = look
+        .local
+        .then_some(rc.cosmetics.emote)
+        .flatten()
+        .map(|e| (e.emote, rc.now_ms - e.started_ms));
+    let pose_model = |m: &mut ModelBiped| {
+        pose.apply(m);
+        if let Some((e, ms)) = emote {
+            e.apply(m, ms);
+        }
+    };
     let mut model = ModelBiped::new(0.0);
-    pose.apply(&mut model);
+    pose_model(&mut model);
     let skin = rc.player_texture(look.skin.as_deref());
     t.bind(skin);
     t.set_color(1.0, 1.0, 1.0, 1.0);
@@ -803,7 +878,7 @@ pub fn render_model(
         let Some((mut m, texture, color, overlay)) = armor_pass(rc, player, pass) else {
             continue;
         };
-        pose.apply(&mut m);
+        pose_model(&mut m);
         t.bind(texture);
         t.set_color(color[0], color[1], color[2], 1.0);
         m.render_parts(t, scale);
@@ -863,8 +938,17 @@ pub fn render_model(
             t.pop();
         }
     }
-    if let Some(cape) = look.cape.as_deref() {
-        let texture = rc.player_texture(Some(cape));
+    // CheatBreaker's cape, worn over the account's own.
+    let cb_cape = look
+        .local
+        .then(|| rc.cosmetics.cape.clone())
+        .flatten()
+        .filter(|_| !p.invisible);
+    let cape = match cb_cape {
+        Some(name) => Some(rc.texture(&crate::cb::cosmetics::cape_texture(&name)).0),
+        None => look.cape.as_deref().map(|c| rc.player_texture(Some(c))),
+    };
+    if let Some(texture) = cape {
         t.bind(texture);
         t.push();
         t.translate(0.0, 0.0, 0.125);
@@ -875,6 +959,12 @@ pub fn render_model(
         t.rotate(180.0, 0.0, 1.0, 0.0);
         model.render_cloak(t, scale);
         t.pop();
+    }
+    if let Some(wings) = rc.cosmetics.wings.clone().filter(|_| look.local && !p.invisible) {
+        let (texture, _, _) = rc.texture(&crate::cb::cosmetics::wings_texture(&wings));
+        t.bind(texture);
+        t.set_color(1.0, 1.0, 1.0, 1.0);
+        render_wings(t, p.age, p.sneak, scale);
     }
     t.state = TessState { cull: true, ..base };
     if let Some(stack) = held {

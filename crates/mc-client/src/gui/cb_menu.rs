@@ -76,6 +76,8 @@ pub struct MainMenuBase {
     open: bool,
     options: Bounds,
     language: Bounds,
+    /// "COSMETICS": the port's cosmetics screen (`gui::cosmetics`).
+    cosmetics: Bounds,
     account: Bounds,
     exit: Bounds,
     commit: TextWithShadowButton,
@@ -162,6 +164,7 @@ impl MainMenuBase {
             open: false,
             options: Bounds::default(),
             language: Bounds::default(),
+            cosmetics: Bounds::default(),
             account: Bounds::default(),
             exit: Bounds::default(),
             commit: TextWithShadowButton::new(&build_info()),
@@ -214,6 +217,8 @@ impl MainMenuBase {
         let lw = link.string_width("LANGUAGE") as f32;
         self.options = Bounds::new(46.0, 0.0, ow + 12.0, BAR_H);
         self.language = Bounds::new(46.0 + ow + 12.0 + 6.0, 0.0, lw + 12.0, BAR_H);
+        let cw = link.string_width("COSMETICS") as f32;
+        self.cosmetics = Bounds::new(self.language.x + lw + 12.0 + 6.0, 0.0, cw + 12.0, BAR_H);
         let ew = link.string_width("EXIT") as f32;
         self.exit = Bounds::new(w - ew - 30.0, 0.0, ew + 26.0, BAR_H);
         // As wide as a fifth of the screen, or the widest name.
@@ -305,7 +310,11 @@ impl MainMenuBase {
 
         let link = &fonts.ubuntu_medium_14;
         let ty = (BAR_H - link.height() as f32) / 2.0 - 1.0;
-        for (b, text) in [(self.options, "OPTIONS"), (self.language, "LANGUAGE")] {
+        for (b, text) in [
+            (self.options, "OPTIONS"),
+            (self.language, "LANGUAGE"),
+            (self.cosmetics, "COSMETICS"),
+        ] {
             let c = if b.contains(mx, my) { 0xFFFF_FFFF } else { LINK };
             link.draw(l, text, b.x + 6.0, ty, c);
         }
@@ -384,6 +393,8 @@ impl MainMenuBase {
             BaseClick::Options
         } else if self.language.contains(mx, my) {
             BaseClick::Language
+        } else if self.cosmetics.contains(mx, my) {
+            BaseClick::Cosmetics
         } else if self.commit.bounds.contains(mx, my) {
             BaseClick::Build
         } else if self.credits.bounds.contains(mx, my) {
@@ -424,7 +435,7 @@ pub fn base_action(click: BaseClick) -> Action {
             None => super::screens::not_ported("the next menu style"),
         },
         BaseClick::MainMenu => Action::Replace(Box::new(MainMenu::new())),
-        BaseClick::Cosmetics => super::screens::not_ported("GuiCosmetics"),
+        BaseClick::Cosmetics => Action::Open(Box::new(super::cosmetics::CosmeticsScreen::new())),
         BaseClick::Build => super::screens::not_ported("BuildMenu"),
         BaseClick::Credits => super::screens::not_ported("GuiCreditsMenu"),
         BaseClick::Changelog => super::screens::not_ported("ChangelogMenu"),

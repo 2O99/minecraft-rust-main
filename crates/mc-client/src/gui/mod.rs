@@ -11,6 +11,7 @@ pub mod chat;
 pub mod chest;
 pub mod container;
 pub mod controls;
+pub mod cosmetics;
 pub mod crafting;
 pub mod create_world;
 pub mod creative;
