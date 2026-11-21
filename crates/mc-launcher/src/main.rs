@@ -85,6 +85,8 @@ pub enum Tone {
 pub enum Modal {
     None,
     Settings,
+    /// The saved accounts, to play as another.
+    Accounts,
     SignIn(SignIn),
 }
 
@@ -106,6 +108,8 @@ pub struct State {
     pub words: &'static Words,
     pub phase: Phase,
     pub account: Option<Account>,
+    /// The saved accounts (UUID and name), for the accounts dialog.
+    pub accounts: Vec<(String, String)>,
     pub summary: Option<Summary>,
     pub error: Option<String>,
     pub note: Option<String>,
@@ -435,6 +439,8 @@ struct App {
     art: Art,
     /// The account's face, once fetched.
     face: Option<image::RgbaImage>,
+    /// Every saved account's face fetched so far, by UUID.
+    faces: std::collections::HashMap<String, image::RgbaImage>,
     win: Option<Win>,
     sign_ins: u64,
     play_after_sign_in: bool,
@@ -469,6 +475,7 @@ impl App {
                 words,
                 phase: Phase::Idle,
                 account,
+                accounts: Vec::new(),
                 summary: None,
                 error: None,
                 note: None,
@@ -487,6 +494,7 @@ impl App {
             fonts,
             art,
             face: None,
+            faces: std::collections::HashMap::new(),
             win: None,
             sign_ins: 0,
             play_after_sign_in: false,
@@ -550,7 +558,10 @@ impl App {
         let scale = window.scale_factor() as f32;
         let size = window.inner_size();
         let (w, h) = (size.width.max(1) as usize, size.height.max(1) as usize);
-        let images = Images::new(&self.art, self.face.as_ref(), w, h, scale);
+        let mut images = Images::new(&self.art, self.face.as_ref(), w, h, scale);
+        for (uuid, f) in &self.faces {
+            images.set_other(uuid, f, scale);
+        }
         self.win = Some(Win {
             window,
             hwnd,
@@ -584,6 +595,9 @@ impl App {
         win.scale = scale;
         win.canvas = Canvas::new(w, h);
         win.images = Images::new(&self.art, self.face.as_ref(), w, h, scale);
+        for (uuid, f) in &self.faces {
+            win.images.set_other(uuid, f, scale);
+        }
         win.window.request_redraw();
     }
 
@@ -678,7 +692,9 @@ impl App {
             return;
         }
         let action = match (&event.logical_key, &self.st.modal) {
-            (Key::Named(NamedKey::Escape), Modal::Settings) => Some(Hit::ModalClose),
+            (Key::Named(NamedKey::Escape), Modal::Settings | Modal::Accounts) => {
+                Some(Hit::ModalClose)
+            }
             (Key::Named(NamedKey::Escape), Modal::SignIn(_)) => Some(Hit::Cancel),
             (Key::Named(NamedKey::Enter), Modal::None) => Some(Hit::Play),
             (Key::Named(NamedKey::Enter), Modal::SignIn(s)) if s.error.is_some() => {
@@ -708,14 +724,30 @@ impl App {
                 self.play_after_sign_in = false;
                 self.start_sign_in(None);
             }
-            Hit::SignOut => self.sign_out(),
+            Hit::SignOut => {
+                self.sign_out();
+                if matches!(self.st.modal, Modal::Accounts) {
+                    self.open_accounts();
+                }
+            }
+            Hit::Accounts => self.open_accounts(),
+            Hit::Account(i) => {
+                if let Some((uuid, _)) = self.st.accounts.get(usize::from(i)).cloned() {
+                    self.switch_account(&uuid);
+                }
+            }
+            Hit::AddAccount => {
+                self.st.modal = Modal::None;
+                self.play_after_sign_in = false;
+                self.start_sign_in(None);
+            }
             Hit::Settings => self.st.modal = Modal::Settings,
             Hit::Folder | Hit::OpenFolder => {
                 let _ = std::fs::create_dir_all(&self.layout.game_dir);
                 ui::win::open(&self.layout.game_dir.display().to_string());
             }
             Hit::Backdrop => {
-                if matches!(self.st.modal, Modal::Settings) {
+                if matches!(self.st.modal, Modal::Settings | Modal::Accounts) {
                     self.close_modal();
                 }
             }
@@ -878,6 +910,55 @@ impl App {
         }
     }
 
+    /// The accounts dialog: the saved accounts, as the file has them now,
+    /// and their faces fetched.
+    fn open_accounts(&mut self) {
+        self.st.accounts = lock(&self.accounts)
+            .accounts
+            .iter()
+            .map(|a| (a.uuid.clone(), a.name.clone()))
+            .collect();
+        let missing: Vec<String> = self
+            .st
+            .accounts
+            .iter()
+            .map(|(uuid, _)| uuid.clone())
+            .filter(|uuid| !self.faces.contains_key(uuid))
+            .collect();
+        for uuid in missing {
+            self.fetch_face(uuid);
+        }
+        self.st.modal = Modal::Accounts;
+    }
+
+    /// Play as another saved account: it becomes the active one, for the
+    /// launcher and for the game.
+    fn switch_account(&mut self, uuid: &str) {
+        if !matches!(self.st.phase, Phase::Idle) {
+            return;
+        }
+        let account = {
+            let mut store = lock(&self.accounts);
+            let Some(account) = store.get(uuid).cloned() else {
+                return;
+            };
+            store.active = Some(account.uuid.clone());
+            if let Err(e) = store.save() {
+                self.st.error = Some(format!("{}: {e}", self.st.words.err_disk));
+            }
+            account
+        };
+        self.face = self.faces.get(uuid).cloned();
+        self.rebuild_face();
+        if self.face.is_none() {
+            self.fetch_face(account.uuid.clone());
+        }
+        self.st.account = Some(account);
+        self.st.note = None;
+        self.st.error = None;
+        self.st.modal = Modal::None;
+    }
+
     fn sign_out(&mut self) {
         let Some(account) = self.st.account.take() else {
             return;
@@ -944,6 +1025,12 @@ impl App {
             }
             Msg::SignIn(id, update) => self.on_sign_in(id, update),
             Msg::Face(uuid, face) => {
+                if let Some(f) = &face {
+                    self.faces.insert(uuid.clone(), f.clone());
+                    if let Some(win) = &mut self.win {
+                        win.images.set_other(&uuid, f, win.scale);
+                    }
+                }
                 if self.st.account.as_ref().is_some_and(|a| a.uuid == uuid) {
                     self.face = face;
                     self.rebuild_face();
@@ -1117,6 +1204,7 @@ fn snapshot(
         words,
         phase: Phase::Idle,
         account: Some(player),
+        accounts: Vec::new(),
         summary: Some(Summary {
             ready: true,
             download: 0,
@@ -1178,6 +1266,14 @@ fn snapshot(
         "running" => st.phase = Phase::Running,
         "error" => st.error = Some(format!("{} (HTTP 503)", words.err_download)),
         "settings" => st.modal = Modal::Settings,
+        "accounts" => {
+            st.accounts = vec![
+                ("0".repeat(32), "Steve".into()),
+                ("1".repeat(32), "cinnox21".into()),
+                ("2".repeat(32), "2O99".into()),
+            ];
+            st.modal = Modal::Accounts;
+        }
         "signin" => {
             st.account = None;
             st.modal = dialog(Some("ABCD1234"), None);
@@ -1287,6 +1383,7 @@ mod tests {
             words,
             phase: Phase::Idle,
             account: None,
+            accounts: Vec::new(),
             summary: None,
             error: None,
             note: None,

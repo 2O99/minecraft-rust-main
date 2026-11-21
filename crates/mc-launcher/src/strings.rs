@@ -96,6 +96,10 @@ pub struct Words {
     pub quick_links: &'static str,
     pub switch_account: &'static str,
     pub news_points: &'static [&'static str],
+    /// The accounts dialog.
+    pub accounts_title: &'static str,
+    pub add_account: &'static str,
+    pub in_use: &'static str,
 }
 
 pub static PT: Words = Words {
@@ -188,6 +192,9 @@ pub static PT: Words = Words {
     profile_label: "Otimização de CPU",
     not_affiliated: "Não afiliado à Mojang AB.",
     quick_links: "Links rápidos",
+    accounts_title: "Contas",
+    add_account: "Adicionar conta",
+    in_use: "Em uso",
     switch_account: "Trocar conta",
     news_points: &[
         "Keymod, Hit Fix, Vignette e Time Changer do 600 Client.",
@@ -287,6 +294,9 @@ pub static EN: Words = Words {
     profile_label: "CPU Optimization",
     not_affiliated: "Not affiliated with Mojang AB.",
     quick_links: "Quick Links",
+    accounts_title: "Accounts",
+    add_account: "Add account",
+    in_use: "In use",
     switch_account: "Switch Account",
     news_points: &[
         "Keymod, Hit Fix, Vignette and Time Changer from 600 Client.",

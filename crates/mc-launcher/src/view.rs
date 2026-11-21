@@ -54,6 +54,11 @@ pub enum Hit {
     CopyCode,
     Cancel,
     Retry,
+    /// Opens the accounts dialog.
+    Accounts,
+    /// A saved account in the dialog, by its place in `State::accounts`.
+    Account(u8),
+    AddAccount,
 }
 
 impl Hit {
@@ -203,6 +208,8 @@ pub struct Images {
     pub cog: Img,
     pub folder: Img,
     pub face: Img,
+    /// The faces of the saved accounts, by UUID, for the accounts dialog.
+    pub others: HashMap<String, Img>,
 }
 
 /// The size of the face in the top bar, in whole blocks of 5.
@@ -220,11 +227,18 @@ impl Images {
             cog: Img::scaled(&art.cog, px(22.0), px(22.0)),
             folder: Img::scaled(&art.folder, px(22.0), px(22.0)),
             face: Img::blocky(face, face_px(s), face_px(s)),
+            others: HashMap::new(),
         }
     }
 
     pub fn set_face(&mut self, art: &Art, face: Option<&RgbaImage>, s: f32) {
         self.face = Img::blocky(face.unwrap_or(&art.steve), face_px(s), face_px(s));
+    }
+
+    /// A saved account's face, for the accounts dialog.
+    pub fn set_other(&mut self, uuid: &str, face: &RgbaImage, s: f32) {
+        self.others
+            .insert(uuid.to_string(), Img::blocky(face, face_px(s), face_px(s)));
     }
 }
 
@@ -489,6 +503,7 @@ pub fn draw(p: &mut Painter, st: &State, an: &Anim, img: &Images) {
     match &st.modal {
         Modal::Settings => settings(p, st, an),
         Modal::SignIn(s) => sign_in(p, st, s, an),
+        Modal::Accounts => accounts(p, st, an, img),
         Modal::None => {}
     }
     p.fade = 1.0;
@@ -765,8 +780,7 @@ fn side(p: &mut Painter, st: &State, an: &Anim, img: &Images) {
 
     let account = match (&st.account, busy) {
         (_, true) => None,
-        (Some(_), false) => Some(Hit::SignOut),
-        (None, false) => Some(Hit::SignIn),
+        (_, false) => Some(Hit::Accounts),
     };
     let label = if st.account.is_some() {
         w.switch_account
@@ -1222,6 +1236,93 @@ fn sign_in(p: &mut Painter, st: &State, s: &SignIn, an: &Anim) {
     let sx = panel.cx() - (tw + 26.0) / 2.0;
     p.spinner(sx + 8.0, y - 4.5, 7.0, an.time, ACCENT_HI);
     p.text(Face::Regular, 13.5, sx + 26.0, y, step, TEXT2, 0.0);
+}
+
+/// The accounts dialog: each saved account (the one in use marked), a
+/// click plays as it; then adding another and signing out of this one.
+fn accounts(p: &mut Painter, st: &State, an: &Anim, img: &Images) {
+    let w = st.words;
+    let inner = 380.0;
+    let (row_h, gap) = (50.0, 8.0);
+    let rows = st.accounts.len() as f32;
+    let ph = 84.0 + rows * (row_h + gap) + 12.0 + 42.0 + 30.0;
+    let panel = modal_frame(p, an, inner + 60.0, ph);
+    let x = panel.x + 30.0;
+    p.text(Face::Bold, 19.0, x, panel.y + 46.0, w.accounts_title, TEXT, 0.0);
+    close_button(
+        p,
+        an,
+        Hit::ModalClose,
+        Rect::new(panel.right() - 50.0, panel.y + 20.0, 32.0, 32.0),
+    );
+    let idle = matches!(st.phase, Phase::Idle);
+    let playing = st.account.as_ref().map(|a| a.uuid.as_str());
+    let mut y = panel.y + 76.0;
+    for (i, (uuid, name)) in st.accounts.iter().enumerate() {
+        let r = Rect::new(x, y, inner, row_h);
+        let current = playing == Some(uuid.as_str());
+        let hit = Hit::Account(i.min(255) as u8);
+        if idle && !current {
+            p.hit(hit, r);
+        }
+        let h = an.hover(hit);
+        if current {
+            p.fill(r, 10.0, ACCENT.alpha(0.13));
+            p.stroke(r, 10.0, 1.0, ACCENT.alpha(0.55));
+        } else {
+            p.fill(r, 10.0, Color::WHITE.alpha(0.04 + 0.06 * h));
+            p.stroke(r, 10.0, 1.0, LINE);
+        }
+        let face = img.others.get(uuid).unwrap_or(&img.face);
+        let fs = face.w as f32 / p.s;
+        p.image(face, x + 14.0, r.cy() - fs / 2.0, 3.0);
+        let cap = p.fonts.cap_height(Face::Medium, 15.0 * p.s) / p.s;
+        let name = p.fit(Face::Medium, 15.0, name, inner - 150.0);
+        p.text(
+            Face::Medium,
+            15.0,
+            x + 14.0 + fs + 14.0,
+            r.cy() + cap / 2.0,
+            &name,
+            TEXT.alpha(if current { 1.0 } else { 0.8 + 0.2 * h }),
+            0.0,
+        );
+        if current {
+            let tw = p.width(Face::Medium, 12.5, w.in_use, 0.0);
+            let cap = p.fonts.cap_height(Face::Medium, 12.5 * p.s) / p.s;
+            p.text(
+                Face::Medium,
+                12.5,
+                r.right() - 16.0 - tw,
+                r.cy() + cap / 2.0,
+                w.in_use,
+                ACCENT_HI,
+                0.0,
+            );
+        }
+        y += row_h + gap;
+    }
+    let bottom = Rect::new(x, panel.bottom() - 30.0 - 42.0, inner, 42.0);
+    if st.account.is_some() {
+        let half = (inner - 12.0) / 2.0;
+        primary(
+            p,
+            an,
+            Hit::AddAccount,
+            Rect::new(x, bottom.y, half, bottom.h),
+            w.add_account,
+        );
+        ghost(
+            p,
+            an,
+            Hit::SignOut,
+            Rect::new(x + half + 12.0, bottom.y, half, bottom.h),
+            w.sign_out,
+            idle,
+        );
+    } else {
+        primary(p, an, Hit::AddAccount, bottom, w.add_account);
+    }
 }
 
 #[cfg(test)]
