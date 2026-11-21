@@ -2044,6 +2044,11 @@ impl App {
             info.sneaking = p.is_sneaking();
             info.flying = s.game.player.abilities.flying;
             info.integrated_server = s.game.remote.is_none();
+            let (bx, bz) = (p.e.pos_x.floor() as i32, p.e.pos_z.floor() as i32);
+            info.biome = s.game.world.chunk(bx >> 4, bz >> 4).map(|c| {
+                mc_world::biome::biome_or_default(c.biome((bx & 15) as usize, (bz & 15) as usize))
+                    .name
+            });
             (info.player_info, info.max_players) = s.game.player_info_list();
         }
         info

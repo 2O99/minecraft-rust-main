@@ -69,6 +69,8 @@ pub struct HudInfo {
     pub hides_chat: bool,
     /// `gameSettings.showDebugInfo`: the debug screen (F3) shows.
     pub show_debug: bool,
+    /// The biome at the player's feet, in a loaded chunk.
+    pub biome: Option<&'static str>,
 }
 
 impl HudInfo {
