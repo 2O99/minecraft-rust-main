@@ -218,6 +218,12 @@ impl ModelRenderer {
         ));
     }
 
+    /// `setTextureOffset(u, v)` for the boxes added after it (what
+    /// `ModelBase.setTextureOffset(name, u, v)` and the named `addBox` do).
+    pub fn set_texture_offset(&mut self, u: i32, v: i32) {
+        self.texture_offset = (u, v);
+    }
+
     /// `setRotationPoint`
     pub fn set_rotation_point(&mut self, x: f32, y: f32, z: f32) {
         self.rotation_point = [x, y, z];

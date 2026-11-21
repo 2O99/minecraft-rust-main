@@ -10,6 +10,7 @@
 
 pub mod anchor;
 pub mod config;
+pub mod cosmetics;
 pub mod crosshair;
 pub mod glint;
 pub mod global;
@@ -129,6 +130,8 @@ pub struct Cb {
     /// What global.cfg and the profiles hold for things the port lacks,
     /// written back unchanged.
     pub(crate) kept: config::Kept,
+    /// The capes, wings and emote worn (see [`cosmetics`]).
+    pub cosmetics: cosmetics::Cosmetics,
 }
 
 impl Cb {
@@ -160,6 +163,7 @@ impl Cb {
             profiles_changed: false,
             chat_refresh: false,
             kept: config::Kept::default(),
+            cosmetics: cosmetics::Cosmetics::default(),
         }
     }
 
@@ -175,6 +179,7 @@ impl Cb {
     pub fn load(&mut self) {
         self.load_profiles();
         self.read_config();
+        self.cosmetics = cosmetics::Cosmetics::load(&self.dir);
     }
 
     /// `ModuleManager.getModByName` (ignoring case).

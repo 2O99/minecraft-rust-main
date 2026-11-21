@@ -1603,6 +1603,7 @@ pub(crate) fn draw_entity_on_screen(
         show_capes,
         glint: ctx.cb.glint(),
         hit_color: ctx.cb.hit_color(),
+        cosmetics: ctx.cb.cosmetics.worn.clone(),
     };
     render_model(&mut t, &mut rc, player, &pose, &player_look);
     let glint = t

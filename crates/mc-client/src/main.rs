@@ -2637,6 +2637,8 @@ impl App {
         self.poll_pending_join();
         // CheatBreaker's TickEvent, before the screen's input and update.
         self.cb_tick();
+        // An emote is seen from the front, and the view comes back after.
+        self.cb.cosmetics.tick(self.clock_ms, &mut self.third_person);
         self.tick_looks();
         if let Some((mut ctx, screens)) = ctx!(self)
             && let Some(top) = screens.last_mut()
@@ -3008,6 +3010,11 @@ impl App {
             self.after_screen_change();
         } else if chat_shown && bound(self, "key.command") {
             self.push_screen(Box::new(GuiChat::new("/")));
+            self.after_screen_change();
+        }
+        // CheatBreaker's Emote key (B) opens the emote wheel.
+        if bound(self, "Emote") {
+            self.push_screen(Box::new(mc_client::gui::cosmetics::EmoteWheel::new()));
             self.after_screen_change();
         }
         // Minecraft.runTick: CheatBreaker's keyBindOpenMenu (Right Shift)
@@ -3613,6 +3620,12 @@ impl App {
         // click counters.
         if pressed && self.session.is_some() {
             self.cb.mouse_pressed(b as i32, self.clock_ms);
+            // A left click stops the emote playing.
+            if b == 0
+                && let Some(view) = self.cb.cosmetics.stop()
+            {
+                self.third_person = view;
+            }
         }
         self.binding_event(b as i32 - 100, pressed);
     }
@@ -3757,6 +3770,7 @@ impl App {
                 show_capes: self.settings.of_bool("ofShowCapes"),
                 glint: self.cb.glint(),
                 hit_color: self.cb.hit_color(),
+                cosmetics: self.cb.cosmetics.worn.clone(),
             };
             let _t = mc_client::frame_profile::start(mc_client::frame_profile::Span::Scene);
             let tile_entities: Vec<(i32, i32, i32)> = s
