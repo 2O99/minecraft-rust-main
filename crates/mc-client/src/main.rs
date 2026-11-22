@@ -3455,7 +3455,11 @@ impl App {
         self.look_motion = (0.0, 0.0);
         self.cursor_motion.forget();
         let Some(w) = &self.window else { return };
+        // Raw Mouse Input: the device's own motion (Windows' raw input)
+        // rather than the cursor's, as on the other systems.
+        let raw = self.cb.global.bool(mc_client::cb::global::RAW_MOUSE_INPUT);
         self.look_from_cursor = cfg!(windows)
+            && !raw
             && self.blank_cursor.is_some()
             && w.set_cursor_grab(CursorGrabMode::Confined).is_ok();
         if self.look_from_cursor {
