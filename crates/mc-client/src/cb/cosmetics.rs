@@ -201,10 +201,12 @@ impl Emote {
                 a[3] = -0.15;
             }
             Emote::HandsUp => {
+                // Straight up and a little apart (raised, a positive z
+                // would cross them over the head).
                 a[3] = -2.9;
-                a[5] = 0.45 + 0.1 * s(7.0);
+                a[5] = -0.3 - 0.1 * s(7.0);
                 a[6] = -2.9;
-                a[8] = -0.45 - 0.1 * s(7.0);
+                a[8] = 0.3 + 0.1 * s(7.0);
                 a[0] = -0.25;
             }
             Emote::Floss => {
@@ -222,13 +224,14 @@ impl Emote {
                 a[2] = 0.08 * beat;
             }
             Emote::Dab => {
-                a[0] = 0.55;
-                a[1] = -0.55;
+                // One arm straight up and out, the other across the face,
+                // the head tucked down into its elbow.
+                a[0] = 0.6;
+                a[1] = -0.4;
                 a[3] = -0.35;
                 a[5] = 2.25;
-                a[6] = -1.45;
-                a[7] = -0.95;
-                a[8] = -0.2;
+                a[6] = -2.2;
+                a[7] = 1.0;
             }
             Emote::TPose => {
                 a[5] = PI / 2.0;
