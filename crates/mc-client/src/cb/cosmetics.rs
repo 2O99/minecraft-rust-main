@@ -254,14 +254,16 @@ impl Emote {
                 a[4] = -0.75;
             }
             Emote::NarutoRun => {
+                // Arms straight out behind, legs running; the body leans
+                // forward in `apply`.
                 let run = (secs * 14.0).cos();
-                a[0] = 0.25;
-                a[3] = 1.35;
-                a[6] = 1.35;
-                a[5] = 0.15;
-                a[8] = -0.15;
-                a[9] = run * 1.1;
-                a[12] = -run * 1.1;
+                a[0] = -0.15;
+                a[3] = 1.55;
+                a[6] = 1.55;
+                a[5] = 0.12;
+                a[8] = -0.12;
+                a[9] = run * 1.0;
+                a[12] = -run * 1.0;
             }
             Emote::SuperFacepalm => {
                 a[0] = 0.45 + 0.05 * s(4.0);
@@ -297,6 +299,17 @@ impl Emote {
                 let from = part.rotate_angle[axis];
                 part.rotate_angle[axis] = from + (a[i * 3 + axis] - from) * k;
             }
+        }
+        if self == Emote::NarutoRun {
+            // Leaning forward the way sneaking bends the model, further.
+            let ease = |v: &mut f32, to: f32| *v += (to - *v) * k;
+            ease(&mut m.body.rotate_angle[0], 0.6);
+            for leg in [&mut m.right_leg, &mut m.left_leg] {
+                ease(&mut leg.rotation_point[1], 9.0);
+                ease(&mut leg.rotation_point[2], 5.0);
+            }
+            ease(&mut m.head.rotation_point[1], 1.0);
+            m.headwear.rotation_point = m.head.rotation_point;
         }
         m.headwear.rotate_angle = m.head.rotate_angle;
     }
