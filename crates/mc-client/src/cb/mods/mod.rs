@@ -12,8 +12,8 @@ pub mod block_overlay;
 pub mod boss_bar;
 pub mod chat;
 pub mod clock;
-pub mod combat;
 pub mod color_saturation;
+pub mod combat;
 pub mod combo_counter;
 pub mod container_blur;
 pub mod cooldowns;
@@ -28,6 +28,7 @@ pub mod key_strokes;
 pub mod keymod;
 pub mod memory_usage;
 pub mod minifeast;
+pub mod minimap;
 pub mod nametag;
 pub mod nick_hider;
 pub mod notifications;
@@ -415,6 +416,7 @@ pub fn play(ops: &[DrawOp], l: &mut mc_render::DrawList, ctx: &mut crate::gui::C
 pub fn build() -> Vec<Module> {
     vec![
         coordinates::module(),
+        minimap::module(),
         toggle_sprint::module(),
         potion_effects::module(),
         armor_status::module(),

@@ -24,7 +24,8 @@ pub fn color(m: Option<&Module>) -> Option<[f32; 4]> {
 /// `new ModuleColorSaturation()`: off by default.
 pub fn module() -> Module {
     let mut m = Module::new(super::COLOR_SATURATION);
-    m.description = "Allows you to adjust the hue, saturation, brightness, and contrast of your screen.";
+    m.description =
+        "Allows you to adjust the hue, saturation, brightness, and contrast of your screen.";
     m.set_default_state(false);
     m.set_preview_label("Color Saturation", 1.0);
     m.push(

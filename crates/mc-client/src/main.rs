@@ -554,6 +554,8 @@ struct App {
     /// a focus that comes back within [`UNFOCUS_GRACE`] (a display mode
     /// switch, an overlay or a notification popping up) keeps it.
     unfocused_since: Option<Instant>,
+    /// The Zans Minimap's last image and when it was drawn.
+    minimap: Option<(mc_client::cb::mods::minimap::SharedMap, Instant)>,
     /// When the display last went in or out of fullscreen.
     fullscreen_toggled: Option<Instant>,
     /// LWJGL's display modes, which a fullscreen display switches between
@@ -892,6 +894,7 @@ impl App {
             fullscreen: false,
             currently_borderless: false,
             unfocused_since: None,
+            minimap: None,
             fullscreen_toggled: None,
             display: mc_client::display::Display::new(),
             seen_fullscreen_options: (false, false),
@@ -2079,6 +2082,13 @@ impl App {
                 .and_then(|r| r.bosses.last().map(|b| (b.name.clone(), b.health_scale())));
             info.pearls_thrown = s.game.pearls_thrown;
             info.xp_level = s.game.player.xp_level;
+            info.minimap = self.minimap.as_ref().map(|(m, _)| m.clone());
+            info.others = s
+                .game
+                .players
+                .iter()
+                .map(|p| (p.name.clone(), [p.e.pos_x, p.e.pos_y, p.e.pos_z]))
+                .collect();
         }
         info
     }
@@ -3111,6 +3121,36 @@ impl App {
         }
     }
 
+    /// The Zans Minimap's image: drawn again when the player crosses into
+    /// another block (at most every 100 ms), each second for the blocks
+    /// that change, and when its size changes; dropped while the mod is
+    /// off.
+    fn update_minimap(&mut self) {
+        use mc_client::cb::mods::minimap;
+        let wanted = minimap::wanted_radius(self.cb.module(mc_client::cb::mods::MINIMAP));
+        let (Some(radius), Some(s)) = (wanted, self.session.as_ref()) else {
+            self.minimap = None;
+            return;
+        };
+        let e = &s.game.entity.e;
+        let center = (e.pos_x.floor() as i32, e.pos_z.floor() as i32);
+        let due = match &self.minimap {
+            None => true,
+            Some((img, at)) => {
+                let age = at.elapsed();
+                img.radius != radius
+                    || age >= Duration::from_secs(1)
+                    || (img.center != center && age >= Duration::from_millis(100))
+            }
+        };
+        if !due {
+            return;
+        }
+        let generation = self.minimap.as_ref().map_or(0, |(m, _)| m.generation + 1);
+        let img = minimap::render_map(&s.game.world, center.0, center.1, radius, generation);
+        self.minimap = Some((std::sync::Arc::new(img), Instant::now()));
+    }
+
     /// The world's post pass this frame (the motion blur, Color Saturation
     /// and Container Blur), `None` when it changes nothing.
     fn post_params(&self, height: u32) -> Option<mc_render::motion_blur::PostParams> {
@@ -4001,6 +4041,7 @@ impl App {
     /// Render one frame (world, then the HUD and the current screen).
     /// Captures return the pixels.
     fn render_frame(&mut self, capture: bool) -> Result<Option<Vec<u8>>, String> {
+        self.update_minimap();
         // The Nick Hider: the font draws the account's name as the nick.
         mc_render::font::set_name_filter(mc_client::cb::mods::nick_hider::replacement(
             self.cb.module(mc_client::cb::mods::NICK_HIDER),
@@ -4011,9 +4052,7 @@ impl App {
         // nothing below replaces.
         let list: Vec<DrawChunk<'static>> = unsafe { std::mem::transmute(list) };
         let vsync = self.settings.vsync;
-        let blur = self.post_params(
-            self.renderer.as_ref().map_or(480, |r| r.size().1),
-        );
+        let blur = self.post_params(self.renderer.as_ref().map_or(480, |r| r.size().1));
         // A display mode switch (fullscreen at another resolution) resizes
         // the window before its Resized event arrives: the surface follows
         // the window now, as a surface of the old size is refused.

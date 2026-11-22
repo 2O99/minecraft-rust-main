@@ -82,6 +82,10 @@ pub struct HudInfo {
     pub pearls_thrown: u32,
     /// `thePlayer.experienceLevel`.
     pub xp_level: i32,
+    /// The Zans Minimap's image while the mod is on.
+    pub minimap: Option<super::mods::minimap::SharedMap>,
+    /// The other players' names and positions (the minimap's radar).
+    pub others: Vec<(String, [f64; 3])>,
 }
 
 impl HudInfo {
