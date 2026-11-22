@@ -3371,7 +3371,10 @@ impl App {
         use mc_client::cb::global::UNFULLSCREEN_WHEN_UNFOCUSED;
         if self.cb.global.bool(UNFULLSCREEN_WHEN_UNFOCUSED) {
             self.toggle_fullscreen();
-        } else if !self.currently_borderless || self.display.is_fullscreen() {
+        } else if self.display.is_fullscreen() {
+            // Only a display switched to another mode (an OptiFine
+            // "Fullscreen Mode") is minimised, for the desktop to get its
+            // own mode back; at the desktop's size the window stays.
             if let Some(w) = &self.window {
                 w.set_minimized(true);
             }
@@ -3485,11 +3488,8 @@ impl App {
     /// switches to when its size differs. That one failing sets the option
     /// back to "Default" and saves it, as `checkDisplayMode` does.
     fn enter_display_mode(&mut self, desktop: mc_client::of_options::DisplayMode) {
-        if !self.currently_borderless
-            && let Err(code) = self.display.switch(desktop)
-        {
-            eprintln!("Couldn't toggle fullscreen: failed to set display mode ({code})");
-        }
+        // The desktop's own mode needs no switch: the window just covers
+        // the screen, and a lost focus leaves it where it is.
         let want = mc_client::of_options::fullscreen_mode(
             &self.display.available,
             desktop,
