@@ -25,6 +25,11 @@ pub struct WeatherState {
     pub thunder_strength: f32,
     /// `World.prevThunderingStrength`
     pub prev_thunder_strength: f32,
+    /// The Environment Changer's weather (rain, thunder), drawn whatever
+    /// the world's is.
+    pub forced: Option<(f32, f32)>,
+    /// The Environment Changer's "Snow": everything falls as snow.
+    pub snow: bool,
 }
 
 /// The options rain depends on: OptiFine's `Config.isRainFancy`,
@@ -140,13 +145,13 @@ impl WeatherState {
 
     /// The client's `getRainStrength(partial)`.
     pub fn rain(&self) -> f32 {
-        self.rain_strength
+        self.forced.map_or(self.rain_strength, |(r, _)| r)
     }
 
     /// The client's `getWeightedThunderStrength(partial)`: thunder scaled by
     /// the rain.
     pub fn thunder(&self) -> f32 {
-        self.thunder_strength * self.rain()
+        self.forced.map_or(self.thunder_strength, |(_, t)| t) * self.rain()
     }
 
     /// `World.isRaining`: rain strength above 0.2.

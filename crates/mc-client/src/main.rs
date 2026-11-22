@@ -2803,10 +2803,16 @@ impl App {
         // The Time Changer: the time the sky and the light show.
         let daylight = self.session.as_ref().is_some_and(|s| s.game.daylight_cycle);
         let (sky_time, horizon) = mc_client::cb::mods::time_changer::tick(&mut self.cb, daylight);
+        let env = mc_client::cb::mods::environment_changer::Environment::of(
+            self.cb.module(mc_client::cb::mods::ENVIRONMENT_CHANGER),
+        );
         if let Some(s) = self.session.as_mut() {
             s.game.effects.cb = particles;
             s.game.visual_day_time = sky_time;
             s.game.horizon_offset = horizon;
+            // The Environment Changer's weather.
+            s.game.weather.forced = env.forced;
+            s.game.weather.snow = env.snow;
         }
     }
 
@@ -3092,6 +3098,25 @@ impl App {
         if code == F3 {
             self.show_debug = !self.show_debug;
         }
+    }
+
+    /// The world's post pass this frame (the motion blur, Color Saturation
+    /// and Container Blur), `None` when it changes nothing.
+    fn post_params(&self, height: u32) -> Option<mc_render::motion_blur::PostParams> {
+        use mc_client::cb::mods;
+        let blur = self.motion_blur();
+        let p = mc_render::motion_blur::PostParams {
+            phosphor: blur.map(|b| b.phosphor),
+            old: blur.is_some_and(|b| b.old),
+            color: mods::color_saturation::color(self.cb.module(mods::COLOR_SATURATION))
+                .unwrap_or([0.0, 1.0, 1.0, 1.0]),
+            blur: mods::container_blur::radius(
+                self.cb.module(mods::CONTAINER_BLUR),
+                self.screens.last().is_some_and(|s| s.is_container()),
+                height,
+            ),
+        };
+        (self.session.is_some() && p.is_active()).then_some(p)
     }
 
     /// The motion blur this frame is drawn with, if any.
@@ -3941,7 +3966,9 @@ impl App {
         // nothing below replaces.
         let list: Vec<DrawChunk<'static>> = unsafe { std::mem::transmute(list) };
         let vsync = self.settings.vsync;
-        let blur = self.motion_blur();
+        let blur = self.post_params(
+            self.renderer.as_ref().map_or(480, |r| r.size().1),
+        );
         // A display mode switch (fullscreen at another resolution) resizes
         // the window before its Resized event arrives: the surface follows
         // the window now, as a surface of the old size is refused.
@@ -4075,7 +4102,7 @@ impl App {
             (&world, self.gui.as_ref(), self.tess.as_ref(), blur)
         {
             record_world(renderer, tess, gui, &mut frame, w, None);
-            renderer.record_motion_blur(&mut frame, b.phosphor, b.old);
+            renderer.record_motion_blur(&mut frame, &b);
             if let Some(l) = &hud_list {
                 gui.draw(
                     &renderer.device,

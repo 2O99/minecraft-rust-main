@@ -13,11 +13,14 @@ pub mod boss_bar;
 pub mod chat;
 pub mod clock;
 pub mod combat;
+pub mod color_saturation;
 pub mod combo_counter;
+pub mod container_blur;
 pub mod cooldowns;
 pub mod coordinates;
 pub mod cps;
 pub mod direction_hud;
+pub mod environment_changer;
 pub mod fps;
 pub mod hit_fix;
 pub mod hitbox;
@@ -89,10 +92,12 @@ pub const TIME_CHANGER: &str = "Time Changer";
 pub const MINIFEAST: &str = "MiniFeast";
 /// From the Taller client.
 pub const HITBOX: &str = "Hitbox";
+pub const COLOR_SATURATION: &str = "Color Saturation";
+pub const CONTAINER_BLUR: &str = "Container Blur";
 
 /// `ModuleManager.playerMods` followed by `staffMods`, by name: the order
 /// `ConfigManager.writeProfile` writes their sections in.
-pub const JAVA_ORDER: [&str; 53] = [
+pub const JAVA_ORDER: [&str; 55] = [
     COORDINATES,
     MINIMAP,
     TOGGLE_SPRINT,
@@ -136,6 +141,8 @@ pub const JAVA_ORDER: [&str; 53] = [
     TIME_CHANGER,
     MINIFEAST,
     HITBOX,
+    COLOR_SATURATION,
+    CONTAINER_BLUR,
     // staffMods: never ported, their sections only kept.
     "xray",
     "nametags",
@@ -419,6 +426,7 @@ pub fn build() -> Vec<Module> {
         cooldowns::module(),
         notifications::module(),
         direction_hud::module(),
+        environment_changer::module(),
         super::glint::module(),
         super::crosshair::module(),
         super::hit_color::module(),
@@ -448,6 +456,8 @@ pub fn build() -> Vec<Module> {
         time_changer::module(),
         minifeast::module(),
         hitbox::module(),
+        color_saturation::module(),
+        container_blur::module(),
     ]
 }
 

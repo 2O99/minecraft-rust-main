@@ -1038,9 +1038,9 @@ impl<'window> Renderer<'window> {
 
     /// Blur the world [`Self::begin_world_pass`] drew into the frame, while
     /// the motion blur is on (`ShaderGroup.loadShaderGroup`).
-    pub fn record_motion_blur(&self, frame: &mut Frame, phosphor: [f32; 3], old: bool) {
+    pub fn record_motion_blur(&self, frame: &mut Frame, params: &crate::motion_blur::PostParams) {
         if let Some(b) = &self.motion_blur {
-            b.record(&self.queue, &mut frame.encoder, &frame.view, phosphor, old);
+            b.record(&self.queue, &mut frame.encoder, &frame.view, params);
         }
     }
 
@@ -1456,6 +1456,18 @@ mod shader_tests {
     #[test]
     fn block_shader_validates() {
         let module = naga::front::wgsl::parse_str(include_str!("block.wgsl")).expect("WGSL parses");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("WGSL validates");
+    }
+
+    #[test]
+    fn post_shader_validates() {
+        let module =
+            naga::front::wgsl::parse_str(include_str!("motion_blur.wgsl")).expect("WGSL parses");
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),

@@ -110,7 +110,8 @@ pub fn render_rain_snow(
             let i = ((z - bz + 16) * 32 + x - bx + 16) as usize;
             let (sx, sz) = (xs[i] * 0.5, zs[i] * 0.5);
             let biome = biome_or_default(game.world.biome_id(x, z));
-            if !biome.can_spawn_lightning_bolt() && !biome.enable_snow {
+            let forced = game.weather.forced.is_some() || game.weather.snow;
+            if !forced && !biome.can_spawn_lightning_bolt() && !biome.enable_snow {
                 continue;
             }
             let h = game.world.precipitation_height(x, z);
@@ -128,7 +129,7 @@ pub fn render_rain_snow(
             let (block, sky) = game.world.light_for_render(x, light_y, z);
 
             let (u, v0, v1, alpha, brightness);
-            if biome.temperature_at(x, y0, z) >= 0.15 {
+            if !game.weather.snow && biome.temperature_at(x, y0, z) >= 0.15 {
                 t.bind(rain);
                 let scroll = (count.wrapping_add(hx).wrapping_add(hz) & 31) as f32;
                 let off = (scroll + partial) / 32.0 * (3.0 + rand.next_float());
