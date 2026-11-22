@@ -282,7 +282,9 @@ fn module_widget(
         SettingType::String => {
             let text = s.name.ends_with("String")
                 || s.name.contains("Background)")
-                || (s.name.starts_with("Hotkey") && (s.has_keycode || s.has_mouse_bind));
+                || (s.name.starts_with("Hotkey") && (s.has_keycode || s.has_mouse_bind))
+                // The port's own text settings (Keymod's "Custom Label").
+                || s.name == crate::cb::mods::keymod::CUSTOM_LABEL;
             if text {
                 Widget::Text(text::TextFieldElement::new(
                     s,
