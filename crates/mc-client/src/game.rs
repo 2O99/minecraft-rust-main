@@ -246,6 +246,9 @@ pub struct Game {
     controller: Controller,
     /// `RenderGlobal.damagedBlocks` (the local player's entry).
     pub damaged_block: Option<DamagedBlock>,
+    /// Ender pearls the player threw (the Cooldowns mod starts its timer
+    /// when this changes).
+    pub pearls_thrown: u32,
     /// `entityRenderer.itemRenderer`
     pub held: HeldItem,
     /// `EntityRenderer.fovModifierHand`
@@ -404,6 +407,7 @@ impl Game {
                 ..Default::default()
             },
             damaged_block: None,
+            pearls_thrown: 0,
             held: HeldItem::default(),
             fov_modifier_hand: 1.0,
             fov_modifier_hand_prev: 1.0,

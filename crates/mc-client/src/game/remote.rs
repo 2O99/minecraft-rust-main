@@ -189,6 +189,59 @@ pub struct Remote {
     last_settings: Option<ClientPacket>,
     /// `onDisconnect` has run.
     disconnected: bool,
+    /// The withers and ender dragons the server spawned (`IBossDisplayData`),
+    /// for the boss bar: `BossStatus` follows the last one.
+    pub bosses: Vec<Boss>,
+}
+
+/// A wither or ender dragon (`IBossDisplayData`): `BossStatus.bossName`
+/// and `healthScale`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Boss {
+    pub entity_id: i32,
+    /// `EntityList` id: 63 the dragon, 64 the wither.
+    pub kind: u8,
+    /// `func_145748_c_`: the custom name (watcher 10), else the entity's.
+    pub name: String,
+    /// `getHealth` (watcher 6).
+    pub health: f32,
+    pub max_health: f32,
+}
+
+impl Boss {
+    /// A boss from `S0FPacketSpawnMob`, or `None` for any other mob.
+    pub fn spawned(entity_id: i32, kind: u8, metadata: &[WatchedObject]) -> Option<Boss> {
+        let (name, max_health) = match kind {
+            63 => ("Ender Dragon", 200.0),
+            64 => ("Wither", 300.0),
+            _ => return None,
+        };
+        let mut b = Boss {
+            entity_id,
+            kind,
+            name: name.to_string(),
+            health: max_health,
+            max_health,
+        };
+        b.update(metadata);
+        Some(b)
+    }
+
+    /// `S1CPacketEntityMetadata`: the health and the custom name.
+    pub fn update(&mut self, metadata: &[WatchedObject]) {
+        for w in metadata {
+            match (w.index, &w.value) {
+                (6, MetaValue::Float(h)) => self.health = *h,
+                (10, MetaValue::String(n)) if !n.is_empty() => self.name = n.clone(),
+                _ => {}
+            }
+        }
+    }
+
+    /// `BossStatus.healthScale`.
+    pub fn health_scale(&self) -> f32 {
+        (self.health / self.max_health).clamp(0.0, 1.0)
+    }
 }
 
 impl Remote {
@@ -219,6 +272,7 @@ impl Remote {
             av_rand: JavaRandom::new(fresh_seed()),
             last_settings: None,
             disconnected: false,
+            bosses: Vec::new(),
         }
     }
 
@@ -576,6 +630,9 @@ impl Game {
             .remote
             .as_ref()
             .is_some_and(|r| r.dimension != dimension);
+        if let Some(r) = self.remote.as_mut() {
+            r.bosses.clear();
+        }
         if changed {
             if let Some(r) = self.remote.as_mut() {
                 r.done_loading_terrain = false;
@@ -864,7 +921,23 @@ impl Game {
                     );
                 }
             }
+            P::SpawnMob {
+                entity_id,
+                kind,
+                metadata,
+                ..
+            } => {
+                if let Some(b) = Boss::spawned(entity_id, kind, &metadata)
+                    && let Some(r) = self.remote.as_mut()
+                {
+                    r.bosses.retain(|o| o.entity_id != entity_id);
+                    r.bosses.push(b);
+                }
+            }
             P::DestroyEntities { ids } => {
+                if let Some(r) = self.remote.as_mut() {
+                    r.bosses.retain(|b| !ids.contains(&b.entity_id));
+                }
                 for id in ids {
                     self.remove_entity_by_id(id);
                 }
@@ -907,6 +980,13 @@ impl Game {
                 entity_id,
                 metadata,
             } => {
+                if let Some(b) = self
+                    .remote
+                    .as_mut()
+                    .and_then(|r| r.bosses.iter_mut().find(|b| b.entity_id == entity_id))
+                {
+                    b.update(&metadata);
+                }
                 if let Some(r) = self.find_entity(entity_id) {
                     self.apply_metadata(r, metadata);
                 }
@@ -2697,7 +2777,10 @@ impl Game {
             "ItemSnowball" | "ItemEgg" | "ItemExpBottle" => !creative,
             "ItemPotion" if splash => !creative,
             "ItemEnderPearl" if creative => return Some(false),
-            "ItemEnderPearl" => true,
+            "ItemEnderPearl" => {
+                self.pearls_thrown = self.pearls_thrown.wrapping_add(1);
+                true
+            }
             "ItemFishingRod" => {
                 // No hook is out (EntityFishHook is not ported): the cast's
                 // sound (silent here) and a swing.

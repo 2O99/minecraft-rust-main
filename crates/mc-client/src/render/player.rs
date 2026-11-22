@@ -534,6 +534,7 @@ pub fn render_other_player(
     view: (f32, f32),
     gui_enabled: bool,
     hide_stuck_arrows: bool,
+    nametag: &crate::cb::mods::nametag::NametagStyle,
 ) {
     let pose = PlayerPose::of_other(
         p,
@@ -573,10 +574,10 @@ pub fn render_other_player(
     // func_145748_c_().getFormattedText(): EntityPlayer's
     // getFormattedCommandSenderName, the name in its scoreboard team's
     // prefix and suffix (how servers colour names), and a reset.
-    let formatted = game
-        .remote
-        .as_ref()
-        .map_or_else(|| p.name.clone(), |r| r.scoreboard.format_player_name(&p.name));
+    let formatted = game.remote.as_ref().map_or_else(
+        || p.name.clone(),
+        |r| r.scoreboard.format_player_name(&p.name),
+    );
     let name = format!("{formatted}\u{a7}r");
     render_name_tag(
         t,
@@ -586,6 +587,7 @@ pub fn render_other_player(
         p.e.height,
         view,
         p.is_sneaking(),
+        nametag,
     );
 }
 
@@ -603,6 +605,7 @@ pub fn render_name_tag(
     height: f32,
     view: (f32, f32),
     sneaking: bool,
+    style: &crate::cb::mods::nametag::NametagStyle,
 ) {
     let scale = 0.016_666_668_f32 * 1.6;
     let saved_state = t.state;
@@ -628,35 +631,42 @@ pub fn render_name_tag(
     t.state = base;
     let width = font.string_width(text);
     let half = (width / 2) as f32;
-    t.bind(TextureId::WHITE);
-    t.set_color(0.0, 0.0, 0.0, 0.25);
-    t.quad(
-        [
-            Vec3::new(-half - 1.0, -1.0, 0.0),
-            Vec3::new(-half - 1.0, 8.0, 0.0),
-            Vec3::new(half + 1.0, 8.0, 0.0),
-            Vec3::new(half + 1.0, -1.0, 0.0),
-        ],
-        [[0.0; 2]; 4],
-    );
+    if style.background {
+        let c = style.background_color;
+        let f = |s: u32| ((c >> s) & 255) as f32 / 255.0;
+        t.bind(TextureId::WHITE);
+        t.set_color(f(16), f(8), f(0), f(24));
+        t.quad(
+            [
+                Vec3::new(-half - 1.0, -1.0, 0.0),
+                Vec3::new(-half - 1.0, 8.0, 0.0),
+                Vec3::new(half + 1.0, 8.0, 0.0),
+                Vec3::new(half + 1.0, -1.0, 0.0),
+            ],
+            [[0.0; 2]; 4],
+        );
+    }
     t.set_color(1.0, 1.0, 1.0, 1.0);
     let x = -((width / 2) as f32);
+    let rgb = style.text_color & 0xFF_FFFF;
+    let faint = 0x2000_0000 | rgb;
+    let full = (style.text_color & 0xFF00_0000).max(0x0400_0000) | rgb;
     if sneaking {
         // Only the faint pass, depth-tested.
         t.state = TessState {
             depth_write: true,
             ..base
         };
-        font.draw_to(t, text, x, 0.0, 0x20FF_FFFF, false);
+        font.draw_to(t, text, x, 0.0, faint, false);
     } else {
         // Seen through walls at 1/8, then drawn where nothing hides it.
-        font.draw_to(t, text, x, 0.0, 0x20FF_FFFF, false);
+        font.draw_to(t, text, x, 0.0, faint, false);
         t.state = TessState {
             depth_test: true,
             depth_write: true,
             ..base
         };
-        font.draw_to(t, text, x, 0.0, 0xFFFF_FFFF, false);
+        font.draw_to(t, text, x, 0.0, full, style.shadow);
     }
     t.pop();
     t.state = saved_state;
@@ -757,11 +767,7 @@ fn dragon_wing(f: f32) -> (ModelRenderer, ModelRenderer) {
     tip.add_box(-56.0, 0.0, 2.0, 56, 0, 56, 0.0);
     // ModelDragon's beat, tilted down behind the back so the skin shows,
     // and flapping gently.
-    wing.rotate_angle = [
-        0.75 - cos(f) * 0.2,
-        0.25,
-        (sin(f) + 0.125) * 0.45 + 0.05,
-    ];
+    wing.rotate_angle = [0.75 - cos(f) * 0.2, 0.25, (sin(f) + 0.125) * 0.45 + 0.05];
     tip.rotate_angle = [0.0, 0.0, -(sin(f + 2.0) + 0.5) * 0.75];
     (wing, tip)
 }

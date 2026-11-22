@@ -355,6 +355,9 @@ mod tests {
             perspective: Default::default(),
             pack_tweaks: Default::default(),
             free_look: None,
+            nametag: Default::default(),
+            block_overlay: None,
+            hitbox: None,
         }
     }
 

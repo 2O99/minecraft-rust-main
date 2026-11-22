@@ -29,10 +29,56 @@ pub fn draw_outlined_bounding_box(t: &mut Tess, bb: &AxisAlignedBB, width: f32) 
     }
 }
 
+/// An ARGB colour as `glColor4f` takes it.
+fn argb(c: u32) -> [f32; 4] {
+    let f = |s: u32| ((c >> s) & 255) as f32 / 255.0;
+    [f(16), f(8), f(0), f(24)]
+}
+
+/// The six faces of a box, filled.
+fn draw_filled_box(t: &mut Tess, bb: &AxisAlignedBB) {
+    let p = |x: f64, y: f64, z: f64| Vec3::new(x as f32, y as f32, z as f32);
+    let (x0, y0, z0, x1, y1, z1) = (bb.min_x, bb.min_y, bb.min_z, bb.max_x, bb.max_y, bb.max_z);
+    let st = [[0.0; 2]; 4];
+    t.quad(
+        [p(x0, y0, z0), p(x1, y0, z0), p(x1, y0, z1), p(x0, y0, z1)],
+        st,
+    );
+    t.quad(
+        [p(x0, y1, z1), p(x1, y1, z1), p(x1, y1, z0), p(x0, y1, z0)],
+        st,
+    );
+    t.quad(
+        [p(x0, y0, z0), p(x0, y1, z0), p(x1, y1, z0), p(x1, y0, z0)],
+        st,
+    );
+    t.quad(
+        [p(x1, y0, z1), p(x1, y1, z1), p(x0, y1, z1), p(x0, y0, z1)],
+        st,
+    );
+    t.quad(
+        [p(x0, y0, z1), p(x0, y1, z1), p(x0, y1, z0), p(x0, y0, z0)],
+        st,
+    );
+    t.quad(
+        [p(x1, y0, z0), p(x1, y1, z0), p(x1, y1, z1), p(x1, y0, z1)],
+        st,
+    );
+}
+
 /// `RenderGlobal.drawSelectionBox`: the black outline around the block the
 /// crosshair is on. `origin` is the interpolated player position the scene
-/// is drawn relative to.
-pub fn draw_selection_box(t: &mut Tess, game: &Game, x: i32, y: i32, z: i32, origin: DVec3) {
+/// is drawn relative to. The Block Overlay mod (`style`) changes the
+/// outline's colour and thickness and can fill the box.
+pub fn draw_selection_box(
+    t: &mut Tess,
+    game: &Game,
+    x: i32,
+    y: i32,
+    z: i32,
+    origin: DVec3,
+    style: Option<crate::cb::mods::block_overlay::BlockOverlay>,
+) {
     if game.world.block(x, y, z) == 0 {
         return;
     }
@@ -43,12 +89,126 @@ pub fn draw_selection_box(t: &mut Tess, game: &Game, x: i32, y: i32, z: i32, ori
         ..blended(saved)
     };
     t.bind(TextureId::WHITE);
-    t.set_color(0.0, 0.0, 0.0, 0.4);
     let f = 0.002;
     let bb = shape::selected_box(&game.world, x, y, z)
         .expand(f, f, f)
         .offset_box(-origin.x, -origin.y, -origin.z);
-    draw_outlined_bounding_box(t, &bb, 2.0);
+    match style {
+        None => {
+            t.set_color(0.0, 0.0, 0.0, 0.4);
+            draw_outlined_bounding_box(t, &bb, 2.0);
+        }
+        Some(s) => {
+            if let Some(c) = s.overlay {
+                let [r, g, b, a] = argb(c);
+                t.set_color(r, g, b, a);
+                let cull = t.state.cull;
+                t.state.cull = false;
+                draw_filled_box(t, &bb);
+                t.state.cull = cull;
+            }
+            if let Some(c) = s.outline {
+                let [r, g, b, a] = argb(c);
+                t.set_color(r, g, b, a);
+                draw_outlined_bounding_box(t, &bb, s.thickness);
+            }
+        }
+    }
+    t.set_color(1.0, 1.0, 1.0, 1.0);
+    t.state = saved;
+}
+
+/// The Hitbox mod: `RenderManager.renderDebugBoundingBox` for the other
+/// players, dropped items and (in third person) the player, with the eye
+/// height line and the look vector.
+pub fn draw_hitboxes(
+    t: &mut Tess,
+    game: &Game,
+    h: &crate::cb::mods::hitbox::Hitbox,
+    origin: DVec3,
+    partial: f32,
+    third_person: bool,
+) {
+    let saved = t.state;
+    t.state = TessState {
+        alpha_test: AlphaTest::Off,
+        depth_write: false,
+        cull: false,
+        ..blended(saved)
+    };
+    t.bind(TextureId::WHITE);
+    let color = |t: &mut Tess, c: u32| {
+        let [r, g, b, a] = argb(c);
+        t.set_color(r, g, b, a);
+    };
+    // One entity: its box moved to where it draws this frame.
+    let one = |t: &mut Tess,
+               e: &crate::entity::Entity,
+               look: Option<(f32, f32)>,
+               eye: f32,
+               outline: Option<u32>,
+               overlay: Option<u32>| {
+        let pos = e.render_pos(partial);
+        let (dx, dy, dz) = (
+            pos[0] - e.pos_x - origin.x,
+            pos[1] - e.pos_y - origin.y,
+            pos[2] - e.pos_z - origin.z,
+        );
+        let bb = e.bounding_box.offset_box(dx, dy, dz);
+        if let Some(c) = overlay {
+            color(t, c);
+            draw_filled_box(t, &bb);
+        }
+        if let Some(c) = outline {
+            color(t, c);
+            draw_outlined_bounding_box(t, &bb, h.thickness);
+        }
+        if look.is_none() {
+            return;
+        }
+        let ey = bb.min_y + eye as f64;
+        if let Some(c) = h.eye_height {
+            color(t, c);
+            let p = |x: f64, z: f64| Vec3::new(x as f32, ey as f32, z as f32);
+            let (x0, z0, x1, z1) = (bb.min_x, bb.min_z, bb.max_x, bb.max_z);
+            let loop_ = [p(x0, z0), p(x1, z0), p(x1, z1), p(x0, z1)];
+            for i in 0..4 {
+                t.line(loop_[i], loop_[(i + 1) % 4], h.thickness);
+            }
+        }
+        if let (Some(c), Some((yaw, pitch))) = (h.look_vector, look) {
+            color(t, c);
+            let (yaw, pitch) = (yaw.to_radians(), pitch.to_radians());
+            let dir = Vec3::new(
+                -yaw.sin() * pitch.cos(),
+                -pitch.sin(),
+                yaw.cos() * pitch.cos(),
+            );
+            let cx = ((bb.min_x + bb.max_x) / 2.0) as f32;
+            let cz = ((bb.min_z + bb.max_z) / 2.0) as f32;
+            let from = Vec3::new(cx, ey as f32, cz);
+            t.line(from, from + dir * 2.0, h.thickness);
+        }
+    };
+    let lerp = |a: f32, b: f32| a + (b - a) * partial;
+    for p in &game.players {
+        let yaw = lerp(p.prev_rotation_yaw_head, p.rotation_yaw_head);
+        let pitch = lerp(p.e.prev_rotation_pitch, p.e.rotation_pitch);
+        one(t, &p.e, Some((yaw, pitch)), 1.62, h.outline, h.overlay);
+    }
+    if h.items {
+        for i in &game.items {
+            one(t, &i.e, None, 0.0, h.outline, h.overlay);
+        }
+    }
+    if h.show_own && third_person {
+        let e = &game.entity.e;
+        let look = (
+            lerp(e.prev_rotation_yaw, e.rotation_yaw),
+            lerp(e.prev_rotation_pitch, e.rotation_pitch),
+        );
+        one(t, e, Some(look), 1.62, h.own_outline, h.own_overlay);
+    }
     t.set_color(1.0, 1.0, 1.0, 1.0);
     t.state = saved;
 }

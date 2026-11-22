@@ -85,6 +85,29 @@ pub const ASCII_CHARS: &str = "\u{c0}\u{c1}\u{c2}\u{c8}\u{ca}\u{cb}\u{cd}\u{d3}\
 /// `String.indexOf` over [`ASCII_CHARS`] (a NUL matches the first NUL).
 /// Every glyph drawn and measured looks itself up here, so the scan of the
 /// sheet's 256 characters is done once, into a sorted table.
+/// The Nick Hider's `(name, shown)`: every string the font measures or
+/// draws has `name` replaced with `shown`.
+static NAME_FILTER: std::sync::RwLock<Option<(String, String)>> = std::sync::RwLock::new(None);
+
+/// Set (or clear) the name every string has replaced.
+pub fn set_name_filter(filter: Option<(String, String)>) {
+    let same = NAME_FILTER.read().is_ok_and(|f| *f == filter);
+    if !same && let Ok(mut f) = NAME_FILTER.write() {
+        *f = filter;
+    }
+}
+
+/// `text` with the Nick Hider's name replaced.
+fn filtered(text: &str) -> std::borrow::Cow<'_, str> {
+    if let Ok(f) = NAME_FILTER.read()
+        && let Some((from, to)) = f.as_ref()
+        && text.contains(from.as_str())
+    {
+        return std::borrow::Cow::Owned(text.replace(from.as_str(), to));
+    }
+    std::borrow::Cow::Borrowed(text)
+}
+
 pub fn ascii_index(c: char) -> Option<usize> {
     // Printable ASCII sits at its own code point.
     if (' '..='~').contains(&c) {
@@ -231,6 +254,7 @@ impl VanillaFont {
 
     /// `getStringWidth`.
     pub fn string_width(&self, text: &str) -> i32 {
+        let text = &*filtered(text);
         let mut f = 0.0f32;
         let mut bold = false;
         let mut chars = text.chars();
@@ -257,6 +281,7 @@ impl VanillaFont {
 
     /// `trimStringToWidth(text, width, reverse)`.
     pub fn trim_to_width(&self, text: &str, width: i32, reverse: bool) -> String {
+        let text = &*filtered(text);
         let chars: Vec<char> = text.chars().collect();
         let mut out: Vec<char> = Vec::new();
         let mut f = 0.0f32;
@@ -297,6 +322,7 @@ impl VanillaFont {
 
     /// Unicode pages a string will draw from that have no texture yet.
     pub fn pages_needed(&self, text: &str) -> Vec<usize> {
+        let text = &*filtered(text);
         let mut v: Vec<usize> = text
             .chars()
             .filter(|c| *c != ' ' && *c != '\u{a7}' && self.uses_ascii(*c).is_none())
@@ -361,6 +387,7 @@ impl VanillaFont {
         color: u32,
         shadow: bool,
     ) -> i32 {
+        let text = &*filtered(text);
         let mut color = color;
         if color & 0xFC00_0000 == 0 {
             color |= 0xFF00_0000;

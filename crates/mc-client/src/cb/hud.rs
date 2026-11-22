@@ -71,6 +71,17 @@ pub struct HudInfo {
     pub show_debug: bool,
     /// The biome at the player's feet, in a loaded chunk.
     pub biome: Option<&'static str>,
+    /// `mc.getSession().getUsername()`.
+    pub username: String,
+    /// The resource packs in use, top first (`ResourcePackRepository
+    /// .getRepositoryEntries`), by file name.
+    pub resource_packs: Vec<String>,
+    /// `BossStatus.bossName` and `healthScale` while a boss shows.
+    pub boss: Option<(String, f32)>,
+    /// How many ender pearls the player threw (the Cooldowns mod's timer).
+    pub pearls_thrown: u32,
+    /// `thePlayer.experienceLevel`.
+    pub xp_level: i32,
 }
 
 impl HudInfo {

@@ -1900,6 +1900,15 @@ impl App {
             sky: self.sky_options(),
             perspective: self.cb.perspective(),
             free_look: self.drag_to_look.enabled.then_some(self.drag_to_look.look),
+            nametag: mc_client::cb::mods::nametag::NametagStyle::of(
+                self.cb.module(mc_client::cb::mods::NAMETAG),
+            ),
+            block_overlay: mc_client::cb::mods::block_overlay::BlockOverlay::of(
+                self.cb.module(mc_client::cb::mods::BLOCK_OVERLAY),
+            ),
+            hitbox: mc_client::cb::mods::hitbox::Hitbox::of(
+                self.cb.module(mc_client::cb::mods::HITBOX),
+            ),
         }
     }
 
@@ -2031,6 +2040,8 @@ impl App {
             mouse_delta: [self.frame_mouse.0 as f32, self.frame_mouse.1 as f32],
             forward_pressed: self.is_down("key.forward"),
             player_list_key: self.is_down("key.playerlist"),
+            username: self.user.username.clone(),
+            resource_packs: self.settings.resource_packs.clone(),
             ..Default::default()
         };
         if let Some(s) = &self.session {
@@ -2050,6 +2061,13 @@ impl App {
                     .name
             });
             (info.player_info, info.max_players) = s.game.player_info_list();
+            info.boss = s
+                .game
+                .remote
+                .as_ref()
+                .and_then(|r| r.bosses.last().map(|b| (b.name.clone(), b.health_scale())));
+            info.pearls_thrown = s.game.pearls_thrown;
+            info.xp_level = s.game.player.xp_level;
         }
         info
     }
@@ -2643,7 +2661,9 @@ impl App {
         // CheatBreaker's TickEvent, before the screen's input and update.
         self.cb_tick();
         // An emote is seen from the front, and the view comes back after.
-        self.cb.cosmetics.tick(self.clock_ms, &mut self.third_person);
+        self.cb
+            .cosmetics
+            .tick(self.clock_ms, &mut self.third_person);
         // Shared with the other players of the port.
         let worn = self.cb.cosmetics.worn.clone();
         self.cb
@@ -2781,10 +2801,7 @@ impl App {
             .is_some_and(|m| m.enabled);
         mc_client::cb::mods::hit_fix::publish(hit_fix);
         // The Time Changer: the time the sky and the light show.
-        let daylight = self
-            .session
-            .as_ref()
-            .is_some_and(|s| s.game.daylight_cycle);
+        let daylight = self.session.as_ref().is_some_and(|s| s.game.daylight_cycle);
         let (sky_time, horizon) = mc_client::cb::mods::time_changer::tick(&mut self.cb, daylight);
         if let Some(s) = self.session.as_mut() {
             s.game.effects.cb = particles;
@@ -2967,8 +2984,11 @@ impl App {
         // Minecraft.runTick, before the in-game keys.
         self.display_keys(lwjgl, repeat);
         // CheatBreaker's KeyboardEvent: the mods' toggle key bindings.
-        if self.session.is_some() {
+        if let Some(s) = self.session.as_mut() {
             self.cb.key_pressed(lwjgl);
+            // The Auto Text mod's lines go out as typed chat.
+            let lines = mc_client::cb::mods::auto_text::take(&mut self.cb);
+            s.game.player.sent_chat.extend(lines);
         }
         if lwjgl == 1 {
             // Minecraft.runTick: Escape → displayInGameMenu.
@@ -3911,6 +3931,11 @@ impl App {
     /// Render one frame (world, then the HUD and the current screen).
     /// Captures return the pixels.
     fn render_frame(&mut self, capture: bool) -> Result<Option<Vec<u8>>, String> {
+        // The Nick Hider: the font draws the account's name as the nick.
+        mc_render::font::set_name_filter(mc_client::cb::mods::nick_hider::replacement(
+            self.cb.module(mc_client::cb::mods::NICK_HIDER),
+            &self.user.username,
+        ));
         let list = self.draw_list();
         // The chunk list borrows `self.session`'s chunk buffers, which
         // nothing below replaces.
@@ -4473,7 +4498,9 @@ impl ApplicationHandler for App {
         #[cfg(windows)]
         let attrs = {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attrs.with_taskbar_icon(akeno_icon().or_else(|| window_icon(assets, "icons/icon_32x32.png")))
+            attrs.with_taskbar_icon(
+                akeno_icon().or_else(|| window_icon(assets, "icons/icon_32x32.png")),
+            )
         };
         let window = Arc::new(
             event_loop

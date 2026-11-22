@@ -181,6 +181,12 @@ pub struct SceneOpts {
     /// Drag to Look's camera while it is on (`ModuleDragToLook.enabled`):
     /// the view turns with it instead of the player.
     pub free_look: Option<crate::cb::perspective::Look>,
+    /// The Nametag mod's look (vanilla's while it is off).
+    pub nametag: crate::cb::mods::nametag::NametagStyle,
+    /// The Block Overlay mod while it is on.
+    pub block_overlay: Option<crate::cb::mods::block_overlay::BlockOverlay>,
+    /// The Hitbox mod while it is on.
+    pub hitbox: Option<crate::cb::mods::hitbox::Hitbox>,
 }
 
 /// One frame of world drawing besides the terrain.
@@ -336,6 +342,26 @@ pub fn build_scene(
         t.set_brightness(light);
         t.set_color(1.0, 1.0, 1.0, 1.0);
         player::render_player(&mut t, rc, game, rel, o.partial, o.hide_stuck_arrows);
+        if o.nametag.show_own
+            && (!o.hide_gui || o.nametag.when_gui_hidden)
+            && !p.is_invisible()
+            && let Some(font) = rc.font
+        {
+            let mut y = rel.y - p.e.y_offset;
+            if p.is_sneaking() {
+                y -= 0.125;
+            }
+            player::render_name_tag(
+                &mut t,
+                font,
+                &format!("{}\u{a7}r", game.username),
+                Vec3::new(rel.x, y, rel.z),
+                p.e.height,
+                (cam.view_yaw, cam.view_pitch),
+                p.is_sneaking(),
+                &o.nametag,
+            );
+        }
         if o.entity_shadows {
             // EntityPlayerSP: getShadowSize() is half its height.
             let c = shadow::Caster {
@@ -381,8 +407,9 @@ pub fn build_scene(
             rel,
             o.partial,
             (cam.view_yaw, cam.view_pitch),
-            !o.hide_gui,
+            !o.hide_gui || o.nametag.when_gui_hidden,
             o.hide_stuck_arrows,
+            &o.nametag,
         );
         if o.entity_shadows {
             // EntityOtherPlayerMP.getShadowSize() is 0.
@@ -527,7 +554,10 @@ pub fn build_scene(
     if !o.hide_gui
         && let Some(hit) = game.mouse_over
     {
-        overlays::draw_selection_box(&mut t, game, hit.x, hit.y, hit.z, origin);
+        overlays::draw_selection_box(&mut t, game, hit.x, hit.y, hit.z, origin, o.block_overlay);
+    }
+    if let Some(h) = o.hitbox {
+        overlays::draw_hitboxes(&mut t, game, &h, origin, o.partial, o.third_person != 0);
     }
     overlays::draw_block_damage(&mut t, rc, game, origin, o.mesher);
     overlays::render_particles(&mut t, rc, game, origin, o.partial, o.third_person == 2);
