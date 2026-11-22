@@ -18,7 +18,7 @@ use std::time::Duration;
 
 /// The project's database, unless `cosmetics-server.txt` in the config
 /// folder names another (or is empty, turning sharing off).
-pub const DEFAULT_SERVER: &str = "";
+pub const DEFAULT_SERVER: &str = "https://cheatbreakerakeno-default-rtdb.firebaseio.com";
 
 /// How often the others are read, and how often the player is published
 /// again unchanged (so a lost write heals).
