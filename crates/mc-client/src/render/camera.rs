@@ -73,10 +73,11 @@ pub fn hurt_camera_effect(t: &mut Tess, game: &Game, partial: f32, pm: &Perspect
     // already shows hurtTime 9: the screen tips over at once and eases
     // back. Here a hurt set in the middle of a tick (singleplayer's own
     // damage, or HitFix's packets between ticks) would show hurtTime 10
-    // and the roll climbing from nothing first, as 1.8.9 looks; it is held
-    // where 1.7.10 starts until the tick moves it on.
+    // and the roll climbing from nothing first, as 1.8.9 looks; it is shown
+    // from where 1.7.10 starts instead. (Singleplayer's own damage starts
+    // the hurt at 9 for the same reason.)
     let mut f = if p.hurt_time >= p.max_hurt_time && p.max_hurt_time > 0 {
-        (p.max_hurt_time - 1) as f32
+        (p.max_hurt_time - 1) as f32 - partial
     } else {
         p.hurt_time as f32 - partial
     };

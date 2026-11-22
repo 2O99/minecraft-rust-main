@@ -884,8 +884,11 @@ impl PlayerEntity {
             self.last_damage = amount;
             self.hurt_resistant_time = self.max_hurt_resistant_time;
             self.damage_entity(state, source, amount);
-            self.hurt_time = 10;
             self.max_hurt_time = 10;
+            // The 1.7.10 client sees the hit a tick later, through the
+            // server's packets, which it handles before that tick's entity
+            // update takes one off: its view starts the hurt at 9.
+            self.hurt_time = 9;
         }
         // The client learns of the hit through entity status 2, which
         // resets the yaw the view tilts towards.
