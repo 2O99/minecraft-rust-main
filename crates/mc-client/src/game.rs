@@ -2997,6 +2997,10 @@ impl Game {
         if self.remote.is_some() || self.entity.dead || self.paused_player_settled() {
             return;
         }
+        // The reference 1.7.10 stops in its tracks as the menu opens; only
+        // the fall goes on.
+        self.entity.e.motion_x = 0.0;
+        self.entity.e.motion_z = 0.0;
         self.entity.on_update(
             &self.world,
             &mut self.player,
