@@ -2992,9 +2992,9 @@ impl Game {
     /// `updateEntities`, so a player paused in the air falls back to the
     /// ground (with no keys held) and the view settles. Here the one world
     /// is the server's too, so only the player moves, and only until it
-    /// lands.
+    /// has landed and the view's bob, tilt and arm have settled.
     pub fn tick_paused(&mut self) {
-        if self.remote.is_some() || self.entity.e.on_ground || self.entity.dead {
+        if self.remote.is_some() || self.entity.dead || self.paused_player_settled() {
             return;
         }
         self.entity.on_update(
@@ -3005,6 +3005,24 @@ impl Game {
             &mut self.events,
         );
         self.walk_on_blocks();
+    }
+
+    /// Nothing left for [`Self::tick_paused`] to move: on the ground,
+    /// still, and the view's interpolated values at rest.
+    fn paused_player_settled(&self) -> bool {
+        let p = &self.entity;
+        let e = &p.e;
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-3;
+        e.on_ground
+            && e.motion_x.abs() < 1e-3
+            && e.motion_z.abs() < 1e-3
+            && near(e.distance_walked_modified, e.prev_distance_walked_modified)
+            && near(p.camera_pitch, p.prev_camera_pitch)
+            && near(p.camera_yaw, p.prev_camera_yaw)
+            && p.camera_pitch.abs() < 1e-2
+            && p.camera_yaw.abs() < 1e-2
+            && near(p.render_arm_pitch, p.prev_render_arm_pitch)
+            && near(p.render_arm_yaw, p.prev_render_arm_yaw)
     }
 
     pub fn tick(&mut self, input: &TickInput) {
