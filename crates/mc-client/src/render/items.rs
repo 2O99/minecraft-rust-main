@@ -175,9 +175,10 @@ pub fn render_item_in_2d(
     );
 }
 
-/// The most edge slices an extruded icon gets across or down: 4x those
-/// of a 16x icon, and finer than the slab's thickness (1/16).
-const MAX_SLICES: u32 = 64;
+/// The most edge slices an extruded icon gets across or down: every
+/// texel's up to 256x packs, so their rim looks as it always did; a 512x
+/// pack's gets one slice per two texels, half the quads.
+const MAX_SLICES: u32 = 256;
 
 /// [`render_item_in_2d`], leaving out the edge slices whose plane (their
 /// x or y in the unit square) `keep` turns down.
