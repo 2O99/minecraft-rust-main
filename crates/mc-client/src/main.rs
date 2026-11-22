@@ -2679,7 +2679,14 @@ impl App {
         if !paused {
             self.tick_textures();
         }
-        if paused || self.session.is_none() {
+        if paused {
+            if let Some(s) = self.session.as_mut() {
+                s.game.tick_paused();
+                self.play_world_events();
+            }
+            return;
+        }
+        if self.session.is_none() {
             return;
         }
         let input = self.tick_input();

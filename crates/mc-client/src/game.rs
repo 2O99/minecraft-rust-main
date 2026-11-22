@@ -2987,6 +2987,26 @@ impl Game {
 
     /// One game tick (`Minecraft.runTick` and the server tick), when the
     /// game is not paused.
+    /// A tick of a paused single-player game. In 1.7.10 only the
+    /// integrated server stops; the client's world still runs
+    /// `updateEntities`, so a player paused in the air falls back to the
+    /// ground (with no keys held) and the view settles. Here the one world
+    /// is the server's too, so only the player moves, and only until it
+    /// lands.
+    pub fn tick_paused(&mut self) {
+        if self.remote.is_some() || self.entity.e.on_ground || self.entity.dead {
+            return;
+        }
+        self.entity.on_update(
+            &self.world,
+            &mut self.player,
+            &InputState::default(),
+            &self.env,
+            &mut self.events,
+        );
+        self.walk_on_blocks();
+    }
+
     pub fn tick(&mut self, input: &TickInput) {
         // RenderGlobal.updateClouds, each tick the game runs.
         self.cloud_tick_counter = self.cloud_tick_counter.wrapping_add(1);
