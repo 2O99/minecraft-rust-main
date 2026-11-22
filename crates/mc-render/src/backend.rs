@@ -425,6 +425,17 @@ impl<'window> Renderer<'window> {
                 None,
             )
             .await?;
+        // wgpu's default answer to a validation error is a panic, which
+        // closes the game: a display mode switch (a fullscreen resolution
+        // such as 1280x720) can leave the surface a frame behind the
+        // window. Logged instead; the next resize puts it right.
+        device.on_uncaptured_error(Box::new(|e| {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static LOGGED: AtomicU32 = AtomicU32::new(0);
+            if LOGGED.fetch_add(1, Ordering::Relaxed) < 20 {
+                tracing::error!("gpu: {e}");
+            }
+        }));
 
         let adapter_info = adapter.get_info();
         let surface_caps = surface.get_capabilities(&adapter);

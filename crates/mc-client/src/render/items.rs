@@ -161,15 +161,36 @@ pub fn render_item_in_2d(
     height: u32,
     thickness: f32,
 ) {
-    item_in_2d(t, [u1, v1, u2, v2], (width, height), thickness, |_| true);
+    // A high resolution pack's icon (512x and up) would take thousands of
+    // edge slices a frame; past MAX_SLICES the slices are spread out
+    // instead, still closer together than the slab is thick.
+    let slices = (width.min(MAX_SLICES), height.min(MAX_SLICES));
+    sliced_in_2d(t, [u1, v1, u2, v2], slices, (width, height), thickness, |_| true);
 }
+
+/// The most edge slices an extruded icon gets across or down: 4x those
+/// of a 16x icon, and finer than the slab's thickness (1/16).
+const MAX_SLICES: u32 = 64;
 
 /// [`render_item_in_2d`], leaving out the edge slices whose plane (their
 /// x or y in the unit square) `keep` turns down.
 fn item_in_2d(
     t: &mut Tess,
+    uv: [f32; 4],
+    size: (u32, u32),
+    thickness: f32,
+    keep: impl Fn(f32) -> bool,
+) {
+    sliced_in_2d(t, uv, size, size, thickness, keep);
+}
+
+/// [`item_in_2d`] with `(width, height)` edge slices over an icon of
+/// `texels`: each slice shows the texels beside its plane.
+fn sliced_in_2d(
+    t: &mut Tess,
     [u1, v1, u2, v2]: [f32; 4],
     (width, height): (u32, u32),
+    texels: (u32, u32),
     thickness: f32,
     keep: impl Fn(f32) -> bool,
 ) {
@@ -195,8 +216,9 @@ fn item_in_2d(
         ],
         [[u1, v1], [u2, v1], [u2, v2], [u1, v2]],
     );
-    let half_u = 0.5 * (u1 - u2) / width as f32;
-    let half_v = 0.5 * (v2 - v1) / height as f32;
+    // Half a texel, so each edge slice shows the texels beside its plane.
+    let half_u = 0.5 * (u1 - u2) / texels.0.max(1) as f32;
+    let half_v = 0.5 * (v2 - v1) / texels.1.max(1) as f32;
     t.set_normal(-1.0, 0.0, 0.0);
     for i in 0..width {
         let f = i as f32 / width as f32;
@@ -629,6 +651,13 @@ mod tests {
         render_item_in_2d(&mut t, 1.0, 0.0, 0.0, 1.0, 16, 16, 0.0625);
         // Front, back, and 16 slices on each of the four sides.
         assert_eq!(t.vertices.len(), (2 + 16 * 4) * 6);
+    }
+
+    #[test]
+    fn high_resolution_icons_get_a_bounded_rim() {
+        let mut t = Tess::new(64, 64);
+        render_item_in_2d(&mut t, 1.0, 0.0, 0.0, 1.0, 512, 512, 0.0625);
+        assert_eq!(t.vertices.len(), (2 + MAX_SLICES as usize * 4) * 6);
     }
 
     #[test]

@@ -3910,6 +3910,19 @@ impl App {
         let list: Vec<DrawChunk<'static>> = unsafe { std::mem::transmute(list) };
         let vsync = self.settings.vsync;
         let blur = self.motion_blur();
+        // A display mode switch (fullscreen at another resolution) resizes
+        // the window before its Resized event arrives: the surface follows
+        // the window now, as a surface of the old size is refused.
+        let window_size = self
+            .window
+            .as_ref()
+            .map(|w| w.inner_size())
+            .filter(|s| s.width > 0 && s.height > 0);
+        if let (false, Some(size), Some(r)) = (capture, window_size, self.renderer.as_ref())
+            && r.size() != (size.width, size.height)
+        {
+            self.resized(size.width, size.height);
+        }
         let renderer = self.renderer.as_mut().ok_or("no renderer")?;
         // Display.setVSyncEnabled when the option changes.
         renderer.set_vsync(vsync);
@@ -4735,6 +4748,29 @@ impl ApplicationHandler for App {
     }
 }
 
+/// A crash leaves `crash-reports/crash-<time>-client.txt` in the game
+/// folder (the game has no console when started from the launcher), with
+/// what went wrong and where.
+fn install_crash_report(game_dir: &std::path::Path) {
+    let dir = game_dir.join("crash-reports");
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default(info);
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let thread = std::thread::current();
+        let text = format!(
+            "---- Minecraft Crash Report (native client) ----\n\n\
+             Time (unix): {secs}\nThread: {}\n\n{info}\n\n{}\n",
+            thread.name().unwrap_or("?"),
+            std::backtrace::Backtrace::force_capture(),
+        );
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join(format!("crash-{secs}-client.txt")), text);
+    }));
+}
+
 fn main() {
     tracing_subscriber::fmt::init();
     mc_client::frame_profile::init();
@@ -4749,6 +4785,7 @@ fn main() {
     // default of every thread created after, and this is the game thread.
     mc_client::cpu_profile::install(opts.cpu_profile);
     mc_client::memory::install(opts.max_memory_mb);
+    install_crash_report(&opts.game_dir);
     let event_loop = EventLoop::new().expect("failed to create event loop");
     let mut app = App::new(opts);
     event_loop.run_app(&mut app).expect("event loop failed");
