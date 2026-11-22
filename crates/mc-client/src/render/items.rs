@@ -165,7 +165,14 @@ pub fn render_item_in_2d(
     // edge slices a frame; past MAX_SLICES the slices are spread out
     // instead, still closer together than the slab is thick.
     let slices = (width.min(MAX_SLICES), height.min(MAX_SLICES));
-    sliced_in_2d(t, [u1, v1, u2, v2], slices, (width, height), thickness, |_| true);
+    sliced_in_2d(
+        t,
+        [u1, v1, u2, v2],
+        slices,
+        (width, height),
+        thickness,
+        |_| true,
+    );
 }
 
 /// The most edge slices an extruded icon gets across or down: 4x those
