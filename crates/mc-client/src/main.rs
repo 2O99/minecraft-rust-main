@@ -454,6 +454,9 @@ const MESH_QUEUE_BUDGET_MS: f32 = 2.0;
 /// unlimited.
 const FRAMERATE_MAX: u32 = 260;
 
+/// How long a fullscreen window may be unfocused before it is minimised.
+const UNFOCUS_GRACE: Duration = Duration::from_millis(400);
+
 struct App {
     opts: Options,
     assets: Option<Assets>,
@@ -547,6 +550,12 @@ struct App {
     /// `Minecraft.currentlyBorderless`: the fullscreen display is
     /// CheatBreaker's borderless window.
     currently_borderless: bool,
+    /// When the fullscreen window lost the focus, until it is minimised:
+    /// a focus that comes back within [`UNFOCUS_GRACE`] (a display mode
+    /// switch, an overlay or a notification popping up) keeps it.
+    unfocused_since: Option<Instant>,
+    /// When the display last went in or out of fullscreen.
+    fullscreen_toggled: Option<Instant>,
     /// LWJGL's display modes, which a fullscreen display switches between
     /// on Windows; elsewhere (no desktop mode) the window system's own
     /// fullscreen is used.
@@ -882,6 +891,8 @@ impl App {
             focused: true,
             fullscreen: false,
             currently_borderless: false,
+            unfocused_since: None,
+            fullscreen_toggled: None,
             display: mc_client::display::Display::new(),
             seen_fullscreen_options: (false, false),
             chunk_load_timer: 0.0,
@@ -3296,6 +3307,38 @@ impl App {
         }
     }
 
+    /// A fullscreen display still unfocused [`UNFOCUS_GRACE`] after it
+    /// lost the focus (and not just after it went fullscreen): CheatBreaker's
+    /// "Unfullscreen when Unfocused" leaves fullscreen, otherwise LWJGL
+    /// minimises it and gives the desktop its own mode back
+    /// (`WindowsDisplay.appActivate`); the borderless window is not a
+    /// fullscreen one to LWJGL unless an `ofFullscreenMode` was switched to.
+    fn leave_unfocused_fullscreen(&mut self) {
+        let Some(since) = self.unfocused_since else {
+            return;
+        };
+        if self.focused || !self.fullscreen {
+            self.unfocused_since = None;
+            return;
+        }
+        let settling = self
+            .fullscreen_toggled
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
+        if since.elapsed() < UNFOCUS_GRACE || settling {
+            return;
+        }
+        self.unfocused_since = None;
+        use mc_client::cb::global::UNFULLSCREEN_WHEN_UNFOCUSED;
+        if self.cb.global.bool(UNFULLSCREEN_WHEN_UNFOCUSED) {
+            self.toggle_fullscreen();
+        } else if !self.currently_borderless || self.display.is_fullscreen() {
+            if let Some(w) = &self.window {
+                w.set_minimized(true);
+            }
+            self.display.deactivate();
+        }
+    }
+
     /// `Minecraft.toggleFullscreen`. Fullscreen is the primary display in
     /// its desktop mode, or in the `ofFullscreenMode` one OptiFine's
     /// `Config.checkDisplayMode` switches to; with CheatBreaker's
@@ -3305,6 +3348,8 @@ impl App {
     /// Leaving it gives the window its launch size back
     /// (`tempDisplayWidth`, `tempDisplayHeight`).
     fn toggle_fullscreen(&mut self) {
+        self.fullscreen_toggled = Some(Instant::now());
+        self.unfocused_since = None;
         use winit::dpi::{PhysicalPosition, PhysicalSize};
         use winit::window::Fullscreen;
         let Some(window) = self.window.clone() else {
@@ -4678,6 +4723,7 @@ impl ApplicationHandler for App {
         // A minimised window has nothing to show: the game goes on (ticks,
         // the connection) without drawing, a frame each few milliseconds.
         let minimized = window.is_minimized() == Some(true);
+        self.leave_unfocused_fullscreen();
         self.run_frame(event_loop, !minimized);
         event_loop.set_control_flow(if minimized {
             winit::event_loop::ControlFlow::wait_duration(Duration::from_millis(5))
@@ -4732,6 +4778,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(true) => {
                 self.focused = true;
+                self.unfocused_since = None;
                 // WindowsDisplay.appActivate(true): a fullscreen display
                 // takes its mode again (restoreDisplayMode).
                 self.display.activate();
@@ -4753,16 +4800,11 @@ impl ApplicationHandler for App {
                 // own mode back (`WindowsDisplay.appActivate`); the
                 // borderless window is not a fullscreen one to LWJGL unless
                 // an `ofFullscreenMode` was switched to.
+                // Both wait a moment: a focus that only blinks away
+                // (Windows switching the display mode, an overlay) leaves
+                // the game as it was.
                 if self.fullscreen {
-                    use mc_client::cb::global::UNFULLSCREEN_WHEN_UNFOCUSED;
-                    if self.cb.global.bool(UNFULLSCREEN_WHEN_UNFOCUSED) {
-                        self.toggle_fullscreen();
-                    } else if !self.currently_borderless || self.display.is_fullscreen() {
-                        if let Some(w) = &self.window {
-                            w.set_minimized(true);
-                        }
-                        self.display.deactivate();
-                    }
+                    self.unfocused_since = Some(Instant::now());
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
