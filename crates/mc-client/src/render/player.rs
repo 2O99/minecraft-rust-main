@@ -113,6 +113,9 @@ pub struct PlayerLook {
     /// The player on this client, who wears CheatBreaker's cosmetics
     /// ([`RenderCtx::cosmetics`]).
     pub local: bool,
+    /// The player's name as the shared cosmetics know it
+    /// ([`crate::cb::cosmetics_sync::key`]).
+    pub key: String,
 }
 
 impl PlayerLook {
@@ -133,6 +136,7 @@ impl PlayerLook {
                 .map(str::to_string),
             ears: name == "deadmau5" && textures.has_skin(),
             local: false,
+            key: crate::cb::cosmetics_sync::key(name),
         }
     }
 
@@ -852,11 +856,14 @@ pub fn render_model(
 
     // renderModel: an invisible entity only sets the rotation angles.
     // The emote playing poses the body over setRotationAngles.
-    let emote = look
-        .local
-        .then_some(rc.cosmetics.emote)
-        .flatten()
-        .map(|e| (e.emote, rc.now_ms - e.started_ms));
+    // The cosmetics: this client's own, or what another player shares.
+    let worn = if look.local {
+        Some(rc.cosmetics.clone())
+    } else {
+        rc.others.get(&look.key).cloned()
+    }
+    .unwrap_or_default();
+    let emote = worn.emote.map(|e| (e.emote, rc.now_ms - e.started_ms));
     let pose_model = |m: &mut ModelBiped| {
         pose.apply(m);
         if let Some((e, ms)) = emote {
@@ -939,11 +946,7 @@ pub fn render_model(
         }
     }
     // CheatBreaker's cape, worn over the account's own.
-    let cb_cape = look
-        .local
-        .then(|| rc.cosmetics.cape.clone())
-        .flatten()
-        .filter(|_| !p.invisible);
+    let cb_cape = worn.cape.clone().filter(|_| !p.invisible);
     let cape = match cb_cape {
         Some(name) => Some(rc.texture(&crate::cb::cosmetics::cape_texture(&name)).0),
         None => look.cape.as_deref().map(|c| rc.player_texture(Some(c))),
@@ -960,7 +963,7 @@ pub fn render_model(
         model.render_cloak(t, scale);
         t.pop();
     }
-    if let Some(wings) = rc.cosmetics.wings.clone().filter(|_| look.local && !p.invisible) {
+    if let Some(wings) = worn.wings.clone().filter(|_| !p.invisible) {
         let (texture, _, _) = rc.texture(&crate::cb::cosmetics::wings_texture(&wings));
         t.bind(texture);
         t.set_color(1.0, 1.0, 1.0, 1.0);

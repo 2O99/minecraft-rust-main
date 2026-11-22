@@ -2644,6 +2644,11 @@ impl App {
         self.cb_tick();
         // An emote is seen from the front, and the view comes back after.
         self.cb.cosmetics.tick(self.clock_ms, &mut self.third_person);
+        // Shared with the other players of the port.
+        let worn = self.cb.cosmetics.worn.clone();
+        self.cb
+            .cosmetics_sync
+            .publish(&self.user.username, &worn, self.clock_ms);
         self.tick_looks();
         if let Some((mut ctx, screens)) = ctx!(self)
             && let Some(top) = screens.last_mut()
@@ -3776,6 +3781,7 @@ impl App {
                 glint: self.cb.glint(),
                 hit_color: self.cb.hit_color(),
                 cosmetics: self.cb.cosmetics.worn.clone(),
+                others: self.cb.cosmetics_sync.others(self.clock_ms),
             };
             let _t = mc_client::frame_profile::start(mc_client::frame_profile::Span::Scene);
             let tile_entities: Vec<(i32, i32, i32)> = s

@@ -172,6 +172,19 @@ impl Client {
         )
     }
 
+    /// A PUT of a JSON body (the cosmetics database's REST).
+    pub fn put_json(&self, url: &str, json: &serde_json::Value) -> io::Result<Response> {
+        self.request(
+            "PUT",
+            url,
+            &[("Accept", "application/json")],
+            Some((
+                "application/json; charset=utf-8",
+                json.to_string().as_bytes(),
+            )),
+        )
+    }
+
     /// A form post, as OAuth endpoints take them.
     pub fn post_form(&self, url: &str, fields: &[(&str, &str)]) -> io::Result<Response> {
         let body = form_encode(fields);

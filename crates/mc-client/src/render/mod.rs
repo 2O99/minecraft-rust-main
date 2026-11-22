@@ -64,6 +64,8 @@ pub struct RenderCtx<'a> {
     pub hit_color: crate::cb::hit_color::HitColorMod,
     /// The cape, wings and emote the player on this client wears.
     pub cosmetics: crate::cb::cosmetics::Worn,
+    /// What the other players of the port wear, by their name's key.
+    pub others: std::collections::HashMap<String, crate::cb::cosmetics::Worn>,
 }
 
 impl RenderCtx<'_> {

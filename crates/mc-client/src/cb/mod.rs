@@ -11,6 +11,7 @@
 pub mod anchor;
 pub mod config;
 pub mod cosmetics;
+pub mod cosmetics_sync;
 pub mod crosshair;
 pub mod glint;
 pub mod global;
@@ -132,6 +133,8 @@ pub struct Cb {
     pub(crate) kept: config::Kept,
     /// The capes, wings and emote worn (see [`cosmetics`]).
     pub cosmetics: cosmetics::Cosmetics,
+    /// The cosmetics shared with the other players of the port.
+    pub cosmetics_sync: cosmetics_sync::CosmeticsSync,
 }
 
 impl Cb {
@@ -164,6 +167,7 @@ impl Cb {
             chat_refresh: false,
             kept: config::Kept::default(),
             cosmetics: cosmetics::Cosmetics::default(),
+            cosmetics_sync: cosmetics_sync::CosmeticsSync::off(),
         }
     }
 
@@ -180,6 +184,7 @@ impl Cb {
         self.load_profiles();
         self.read_config();
         self.cosmetics = cosmetics::Cosmetics::load(&self.dir);
+        self.cosmetics_sync = cosmetics_sync::CosmeticsSync::start(&self.dir);
     }
 
     /// `ModuleManager.getModByName` (ignoring case).
