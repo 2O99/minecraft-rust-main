@@ -161,10 +161,26 @@ pub fn render_item_in_2d(
     height: u32,
     thickness: f32,
 ) {
-    // A high resolution pack's icon (512x and up) would take thousands of
-    // edge slices a frame; past MAX_SLICES the slices are spread out
-    // instead, still closer together than the slab is thick.
-    let slices = (width.min(MAX_SLICES), height.min(MAX_SLICES));
+    item_in_2d(t, [u1, v1, u2, v2], (width, height), thickness, |_| true);
+}
+
+/// [`render_item_in_2d`] for `stack`: a potion of a high resolution pack
+/// (512x and up), whose bottle would take thousands of edge slices a frame,
+/// gets at most [`POTION_SLICES`] of them, spread out; everything else
+/// keeps one per texel.
+#[allow(clippy::too_many_arguments)]
+fn stack_in_2d(
+    t: &mut Tess,
+    stack: &ItemStack,
+    [u1, v1, u2, v2]: [f32; 4],
+    (width, height): (u32, u32),
+    thickness: f32,
+) {
+    let slices = if stack.item.id == POTION {
+        (width.min(POTION_SLICES), height.min(POTION_SLICES))
+    } else {
+        (width, height)
+    };
     sliced_in_2d(
         t,
         [u1, v1, u2, v2],
@@ -175,10 +191,12 @@ pub fn render_item_in_2d(
     );
 }
 
-/// The most edge slices an extruded icon gets across or down: every
-/// texel's up to 256x packs, so their rim looks as it always did; a 512x
-/// pack's gets one slice per two texels, half the quads.
-const MAX_SLICES: u32 = 256;
+/// `Items.potionitem`.
+const POTION: u16 = 373;
+
+/// The most edge slices a potion's icon gets across or down: 4x those of
+/// a 16x icon, still closer together than the slab is thick (1/16).
+const POTION_SLICES: u32 = 64;
 
 /// [`render_item_in_2d`], leaving out the edge slices whose plane (their
 /// x or y in the unit square) `keep` turns down.
@@ -476,7 +494,7 @@ pub fn render_item(t: &mut Tess, rc: &mut RenderCtx, stack: &ItemStack, holder: 
         t.rotate(335.0, 0.0, 0.0, 1.0);
         t.translate(-0.9375, -0.0625, 0.0);
         let [u0, v0, u1, v1] = icon.uv;
-        render_item_in_2d(t, u1, v0, u0, v1, icon.size.0, icon.size.1, 0.0625);
+        stack_in_2d(t, stack, [u1, v0, u0, v1], icon.size, 0.0625);
         if let (0, Some(tint)) = (pass, glint) {
             render_glint_2d(t, rc, tint, 16, 0.0625, icon.size.0);
         }
@@ -569,7 +587,7 @@ pub fn render_item_entity(
                     t.translate(0.0, 0.0, thick + gap);
                     t.bind(icon.texture);
                     t.set_color(c[0], c[1], c[2], 1.0);
-                    render_item_in_2d(t, u1, v0, u0, v1, icon.size.0, icon.size.1, thick);
+                    stack_in_2d(t, stack, [u1, v0, u0, v1], icon.size, thick);
                     if let Some(tint) = glint {
                         render_glint_2d(t, rc, tint, 255, thick, icon.size.0);
                     }
@@ -662,10 +680,16 @@ mod tests {
     }
 
     #[test]
-    fn high_resolution_icons_get_a_bounded_rim() {
+    fn only_high_resolution_potions_get_a_bounded_rim() {
+        let item = |id| mc_item::item_by_id(id).unwrap();
         let mut t = Tess::new(64, 64);
-        render_item_in_2d(&mut t, 1.0, 0.0, 0.0, 1.0, 512, 512, 0.0625);
-        assert_eq!(t.vertices.len(), (2 + MAX_SLICES as usize * 4) * 6);
+        let potion = ItemStack::new(item(POTION), 1, 0);
+        stack_in_2d(&mut t, &potion, [1.0, 0.0, 0.0, 1.0], (512, 512), 0.0625);
+        assert_eq!(t.vertices.len(), (2 + POTION_SLICES as usize * 4) * 6);
+        let mut t = Tess::new(64, 64);
+        let sword = ItemStack::new(item(276), 1, 0);
+        stack_in_2d(&mut t, &sword, [1.0, 0.0, 0.0, 1.0], (512, 512), 0.0625);
+        assert_eq!(t.vertices.len(), (2 + 512 * 4) * 6);
     }
 
     #[test]
