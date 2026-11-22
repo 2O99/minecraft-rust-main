@@ -224,14 +224,15 @@ impl Emote {
                 a[2] = 0.08 * beat;
             }
             Emote::Dab => {
-                // One arm straight up and out, the other across the face,
-                // the head tucked down into its elbow.
-                a[0] = 0.6;
-                a[1] = -0.4;
-                a[3] = -0.35;
-                a[5] = 2.25;
-                a[6] = -2.2;
-                a[7] = 1.0;
+                // As the wheel's icon: the right arm folded across the chest
+                // at shoulder height, the left one out and up, the head
+                // dropped towards the folded arm.
+                a[0] = 0.5;
+                a[1] = 0.35;
+                a[2] = 0.3;
+                a[3] = -1.6;
+                a[4] = -1.25;
+                a[8] = -2.05;
             }
             Emote::TPose => {
                 a[5] = PI / 2.0;
@@ -246,9 +247,11 @@ impl Emote {
                 a[2] = 0.18;
             }
             Emote::Facepalm => {
+                // The right hand on the face (inwards is a negative y for
+                // the right arm), the head bowed into it.
                 a[0] = 0.4 + 0.05 * s(4.0);
-                a[3] = -2.1;
-                a[4] = 0.55;
+                a[3] = -1.85;
+                a[4] = -0.75;
             }
             Emote::NarutoRun => {
                 let run = (secs * 14.0).cos();
@@ -262,10 +265,10 @@ impl Emote {
             }
             Emote::SuperFacepalm => {
                 a[0] = 0.45 + 0.05 * s(4.0);
-                a[3] = -2.1;
-                a[4] = 0.55;
-                a[6] = -2.1;
-                a[7] = -0.55;
+                a[3] = -1.85;
+                a[4] = -0.6;
+                a[6] = -1.85;
+                a[7] = 0.6;
             }
         }
         a
