@@ -2381,6 +2381,29 @@ impl App {
     }
 
     fn apply(&mut self, action: Action) {
+        // The whitelist: an account not on it plays neither a world nor a
+        // server.
+        let plays = match &action {
+            Action::Open(s) => s.is_connecting(),
+            Action::LoadWorld(_)
+            | Action::CreateWorld(_)
+            | Action::Connect(_)
+            | Action::JoinServer(_) => true,
+            _ => false,
+        };
+        if plays && let Some(why) = self.cb.whitelist.refusal(&self.user.username) {
+            self.close_world();
+            while !self.screens.is_empty() {
+                self.pop_screen();
+            }
+            self.push_screen(Box::new(MainMenu::new()));
+            self.push_screen(Box::new(Disconnected::new(
+                "Whitelist",
+                Component::text(why),
+                None,
+            )));
+            return;
+        }
         match action {
             Action::None => {}
             Action::Open(s) => {
@@ -2678,6 +2701,14 @@ impl App {
     /// `Minecraft.runTick`: the screen's `updateScreen`, then the world
     /// while the game is not paused.
     fn run_tick(&mut self) {
+        // Taken off the whitelist while playing: back to the title screen.
+        if self.session.is_some()
+            && self.cb.whitelist.verdict(&self.user.username)
+                == mc_client::cb::whitelist::Verdict::Denied
+        {
+            self.apply(Action::LoadWorld(std::path::PathBuf::new()));
+            return;
+        }
         self.poll_pending_join();
         // CheatBreaker's TickEvent, before the screen's input and update.
         self.cb_tick();

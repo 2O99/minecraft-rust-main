@@ -12,6 +12,7 @@ pub mod anchor;
 pub mod config;
 pub mod cosmetics;
 pub mod cosmetics_sync;
+pub mod whitelist;
 pub mod crosshair;
 pub mod glint;
 pub mod global;
@@ -135,6 +136,8 @@ pub struct Cb {
     pub cosmetics: cosmetics::Cosmetics,
     /// The cosmetics shared with the other players of the port.
     pub cosmetics_sync: cosmetics_sync::CosmeticsSync,
+    /// Who may play this client.
+    pub whitelist: whitelist::Whitelist,
 }
 
 impl Cb {
@@ -168,6 +171,7 @@ impl Cb {
             kept: config::Kept::default(),
             cosmetics: cosmetics::Cosmetics::default(),
             cosmetics_sync: cosmetics_sync::CosmeticsSync::off(),
+            whitelist: whitelist::Whitelist::open(),
         }
     }
 
@@ -185,6 +189,7 @@ impl Cb {
         self.read_config();
         self.cosmetics = cosmetics::Cosmetics::load(&self.dir);
         self.cosmetics_sync = cosmetics_sync::CosmeticsSync::start(&self.dir);
+        self.whitelist = whitelist::Whitelist::start(&self.dir);
     }
 
     /// `ModuleManager.getModByName` (ignoring case).
