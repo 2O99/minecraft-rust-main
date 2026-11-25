@@ -113,6 +113,9 @@ pub struct PlayerLook {
     /// The player on this client, who wears CheatBreaker's cosmetics
     /// ([`RenderCtx::cosmetics`]).
     pub local: bool,
+    /// The player's name as the shared cosmetics know it
+    /// ([`crate::cb::cosmetics_sync::key`]).
+    pub key: String,
 }
 
 impl PlayerLook {
@@ -133,6 +136,7 @@ impl PlayerLook {
                 .map(str::to_string),
             ears: name == "deadmau5" && textures.has_skin(),
             local: false,
+            key: crate::cb::cosmetics_sync::key(name),
         }
     }
 
@@ -530,6 +534,7 @@ pub fn render_other_player(
     view: (f32, f32),
     gui_enabled: bool,
     hide_stuck_arrows: bool,
+    nametag: &crate::cb::mods::nametag::NametagStyle,
 ) {
     let pose = PlayerPose::of_other(
         p,
@@ -569,10 +574,10 @@ pub fn render_other_player(
     // func_145748_c_().getFormattedText(): EntityPlayer's
     // getFormattedCommandSenderName, the name in its scoreboard team's
     // prefix and suffix (how servers colour names), and a reset.
-    let formatted = game
-        .remote
-        .as_ref()
-        .map_or_else(|| p.name.clone(), |r| r.scoreboard.format_player_name(&p.name));
+    let formatted = game.remote.as_ref().map_or_else(
+        || p.name.clone(),
+        |r| r.scoreboard.format_player_name(&p.name),
+    );
     let name = format!("{formatted}\u{a7}r");
     render_name_tag(
         t,
@@ -582,6 +587,7 @@ pub fn render_other_player(
         p.e.height,
         view,
         p.is_sneaking(),
+        nametag,
     );
 }
 
@@ -599,6 +605,7 @@ pub fn render_name_tag(
     height: f32,
     view: (f32, f32),
     sneaking: bool,
+    style: &crate::cb::mods::nametag::NametagStyle,
 ) {
     let scale = 0.016_666_668_f32 * 1.6;
     let saved_state = t.state;
@@ -624,35 +631,42 @@ pub fn render_name_tag(
     t.state = base;
     let width = font.string_width(text);
     let half = (width / 2) as f32;
-    t.bind(TextureId::WHITE);
-    t.set_color(0.0, 0.0, 0.0, 0.25);
-    t.quad(
-        [
-            Vec3::new(-half - 1.0, -1.0, 0.0),
-            Vec3::new(-half - 1.0, 8.0, 0.0),
-            Vec3::new(half + 1.0, 8.0, 0.0),
-            Vec3::new(half + 1.0, -1.0, 0.0),
-        ],
-        [[0.0; 2]; 4],
-    );
+    if style.background {
+        let c = style.background_color;
+        let f = |s: u32| ((c >> s) & 255) as f32 / 255.0;
+        t.bind(TextureId::WHITE);
+        t.set_color(f(16), f(8), f(0), f(24));
+        t.quad(
+            [
+                Vec3::new(-half - 1.0, -1.0, 0.0),
+                Vec3::new(-half - 1.0, 8.0, 0.0),
+                Vec3::new(half + 1.0, 8.0, 0.0),
+                Vec3::new(half + 1.0, -1.0, 0.0),
+            ],
+            [[0.0; 2]; 4],
+        );
+    }
     t.set_color(1.0, 1.0, 1.0, 1.0);
     let x = -((width / 2) as f32);
+    let rgb = style.text_color & 0xFF_FFFF;
+    let faint = 0x2000_0000 | rgb;
+    let full = (style.text_color & 0xFF00_0000).max(0x0400_0000) | rgb;
     if sneaking {
         // Only the faint pass, depth-tested.
         t.state = TessState {
             depth_write: true,
             ..base
         };
-        font.draw_to(t, text, x, 0.0, 0x20FF_FFFF, false);
+        font.draw_to(t, text, x, 0.0, faint, false);
     } else {
         // Seen through walls at 1/8, then drawn where nothing hides it.
-        font.draw_to(t, text, x, 0.0, 0x20FF_FFFF, false);
+        font.draw_to(t, text, x, 0.0, faint, false);
         t.state = TessState {
             depth_test: true,
             depth_write: true,
             ..base
         };
-        font.draw_to(t, text, x, 0.0, 0xFFFF_FFFF, false);
+        font.draw_to(t, text, x, 0.0, full, style.shadow);
     }
     t.pop();
     t.state = saved_state;
@@ -753,11 +767,7 @@ fn dragon_wing(f: f32) -> (ModelRenderer, ModelRenderer) {
     tip.add_box(-56.0, 0.0, 2.0, 56, 0, 56, 0.0);
     // ModelDragon's beat, tilted down behind the back so the skin shows,
     // and flapping gently.
-    wing.rotate_angle = [
-        0.75 - cos(f) * 0.2,
-        0.25,
-        (sin(f) + 0.125) * 0.45 + 0.05,
-    ];
+    wing.rotate_angle = [0.75 - cos(f) * 0.2, 0.25, (sin(f) + 0.125) * 0.45 + 0.05];
     tip.rotate_angle = [0.0, 0.0, -(sin(f + 2.0) + 0.5) * 0.75];
     (wing, tip)
 }
@@ -776,7 +786,14 @@ fn render_wings(t: &mut Tess, age: f32, sneak: bool, scale: f32) {
     }
     let size = 0.15;
     t.scale(size, size, size);
+    // RenderDragon draws its wings with face culling: the membrane is a
+    // box of no thickness, whose top and bottom (different parts of the
+    // texture) would fight over the same pixels and flicker. The mirrored
+    // wing culls front faces, as RenderDragon's `glCullFace(GL_FRONT)`.
+    let saved = t.state;
+    t.state.cull = true;
     for side in [1.0f32, -1.0] {
+        t.cull_front = side < 0.0;
         t.push();
         t.scale(side, 1.0, 1.0);
         t.translate(-12.0 * scale, 0.0, 0.0);
@@ -788,6 +805,8 @@ fn render_wings(t: &mut Tess, age: f32, sneak: bool, scale: f32) {
         tip.render(t, scale);
         t.pop();
     }
+    t.cull_front = false;
+    t.state = saved;
     t.pop();
 }
 
@@ -852,11 +871,14 @@ pub fn render_model(
 
     // renderModel: an invisible entity only sets the rotation angles.
     // The emote playing poses the body over setRotationAngles.
-    let emote = look
-        .local
-        .then_some(rc.cosmetics.emote)
-        .flatten()
-        .map(|e| (e.emote, rc.now_ms - e.started_ms));
+    // The cosmetics: this client's own, or what another player shares.
+    let worn = if look.local {
+        Some(rc.cosmetics.clone())
+    } else {
+        rc.others.get(&look.key).cloned()
+    }
+    .unwrap_or_default();
+    let emote = worn.emote.map(|e| (e.emote, rc.now_ms - e.started_ms));
     let pose_model = |m: &mut ModelBiped| {
         pose.apply(m);
         if let Some((e, ms)) = emote {
@@ -939,11 +961,7 @@ pub fn render_model(
         }
     }
     // CheatBreaker's cape, worn over the account's own.
-    let cb_cape = look
-        .local
-        .then(|| rc.cosmetics.cape.clone())
-        .flatten()
-        .filter(|_| !p.invisible);
+    let cb_cape = worn.cape.clone().filter(|_| !p.invisible);
     let cape = match cb_cape {
         Some(name) => Some(rc.texture(&crate::cb::cosmetics::cape_texture(&name)).0),
         None => look.cape.as_deref().map(|c| rc.player_texture(Some(c))),
@@ -960,7 +978,7 @@ pub fn render_model(
         model.render_cloak(t, scale);
         t.pop();
     }
-    if let Some(wings) = rc.cosmetics.wings.clone().filter(|_| look.local && !p.invisible) {
+    if let Some(wings) = worn.wings.clone().filter(|_| !p.invisible) {
         let (texture, _, _) = rc.texture(&crate::cb::cosmetics::wings_texture(&wings));
         t.bind(texture);
         t.set_color(1.0, 1.0, 1.0, 1.0);

@@ -1604,6 +1604,7 @@ pub(crate) fn draw_entity_on_screen(
         glint: ctx.cb.glint(),
         hit_color: ctx.cb.hit_color(),
         cosmetics: ctx.cb.cosmetics.worn.clone(),
+        others: Default::default(),
     };
     render_model(&mut t, &mut rc, player, &pose, &player_look);
     let glint = t

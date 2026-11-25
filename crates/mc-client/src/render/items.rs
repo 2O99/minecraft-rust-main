@@ -164,12 +164,59 @@ pub fn render_item_in_2d(
     item_in_2d(t, [u1, v1, u2, v2], (width, height), thickness, |_| true);
 }
 
+/// [`render_item_in_2d`] for `stack`: a potion of a high resolution pack
+/// (512x and up), whose bottle would take thousands of edge slices a frame,
+/// gets at most [`POTION_SLICES`] of them, spread out; everything else
+/// keeps one per texel.
+#[allow(clippy::too_many_arguments)]
+fn stack_in_2d(
+    t: &mut Tess,
+    stack: &ItemStack,
+    [u1, v1, u2, v2]: [f32; 4],
+    (width, height): (u32, u32),
+    thickness: f32,
+) {
+    let slices = if stack.item.id == POTION {
+        (width.min(POTION_SLICES), height.min(POTION_SLICES))
+    } else {
+        (width, height)
+    };
+    sliced_in_2d(
+        t,
+        [u1, v1, u2, v2],
+        slices,
+        (width, height),
+        thickness,
+        |_| true,
+    );
+}
+
+/// `Items.potionitem`.
+const POTION: u16 = 373;
+
+/// The most edge slices a potion's icon gets across or down: 4x those of
+/// a 16x icon, still closer together than the slab is thick (1/16).
+const POTION_SLICES: u32 = 64;
+
 /// [`render_item_in_2d`], leaving out the edge slices whose plane (their
 /// x or y in the unit square) `keep` turns down.
 fn item_in_2d(
     t: &mut Tess,
+    uv: [f32; 4],
+    size: (u32, u32),
+    thickness: f32,
+    keep: impl Fn(f32) -> bool,
+) {
+    sliced_in_2d(t, uv, size, size, thickness, keep);
+}
+
+/// [`item_in_2d`] with `(width, height)` edge slices over an icon of
+/// `texels`: each slice shows the texels beside its plane.
+fn sliced_in_2d(
+    t: &mut Tess,
     [u1, v1, u2, v2]: [f32; 4],
     (width, height): (u32, u32),
+    texels: (u32, u32),
     thickness: f32,
     keep: impl Fn(f32) -> bool,
 ) {
@@ -195,8 +242,9 @@ fn item_in_2d(
         ],
         [[u1, v1], [u2, v1], [u2, v2], [u1, v2]],
     );
-    let half_u = 0.5 * (u1 - u2) / width as f32;
-    let half_v = 0.5 * (v2 - v1) / height as f32;
+    // Half a texel, so each edge slice shows the texels beside its plane.
+    let half_u = 0.5 * (u1 - u2) / texels.0.max(1) as f32;
+    let half_v = 0.5 * (v2 - v1) / texels.1.max(1) as f32;
     t.set_normal(-1.0, 0.0, 0.0);
     for i in 0..width {
         let f = i as f32 / width as f32;
@@ -446,7 +494,7 @@ pub fn render_item(t: &mut Tess, rc: &mut RenderCtx, stack: &ItemStack, holder: 
         t.rotate(335.0, 0.0, 0.0, 1.0);
         t.translate(-0.9375, -0.0625, 0.0);
         let [u0, v0, u1, v1] = icon.uv;
-        render_item_in_2d(t, u1, v0, u0, v1, icon.size.0, icon.size.1, 0.0625);
+        stack_in_2d(t, stack, [u1, v0, u0, v1], icon.size, 0.0625);
         if let (0, Some(tint)) = (pass, glint) {
             render_glint_2d(t, rc, tint, 16, 0.0625, icon.size.0);
         }
@@ -539,7 +587,7 @@ pub fn render_item_entity(
                     t.translate(0.0, 0.0, thick + gap);
                     t.bind(icon.texture);
                     t.set_color(c[0], c[1], c[2], 1.0);
-                    render_item_in_2d(t, u1, v0, u0, v1, icon.size.0, icon.size.1, thick);
+                    stack_in_2d(t, stack, [u1, v0, u0, v1], icon.size, thick);
                     if let Some(tint) = glint {
                         render_glint_2d(t, rc, tint, 255, thick, icon.size.0);
                     }
@@ -629,6 +677,19 @@ mod tests {
         render_item_in_2d(&mut t, 1.0, 0.0, 0.0, 1.0, 16, 16, 0.0625);
         // Front, back, and 16 slices on each of the four sides.
         assert_eq!(t.vertices.len(), (2 + 16 * 4) * 6);
+    }
+
+    #[test]
+    fn only_high_resolution_potions_get_a_bounded_rim() {
+        let item = |id| mc_item::item_by_id(id).unwrap();
+        let mut t = Tess::new(64, 64);
+        let potion = ItemStack::new(item(POTION), 1, 0);
+        stack_in_2d(&mut t, &potion, [1.0, 0.0, 0.0, 1.0], (512, 512), 0.0625);
+        assert_eq!(t.vertices.len(), (2 + POTION_SLICES as usize * 4) * 6);
+        let mut t = Tess::new(64, 64);
+        let sword = ItemStack::new(item(276), 1, 0);
+        stack_in_2d(&mut t, &sword, [1.0, 0.0, 0.0, 1.0], (512, 512), 0.0625);
+        assert_eq!(t.vertices.len(), (2 + 512 * 4) * 6);
     }
 
     #[test]

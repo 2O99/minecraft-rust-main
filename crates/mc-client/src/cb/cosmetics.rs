@@ -201,10 +201,12 @@ impl Emote {
                 a[3] = -0.15;
             }
             Emote::HandsUp => {
+                // Straight up and a little apart (raised, a positive z
+                // would cross them over the head).
                 a[3] = -2.9;
-                a[5] = 0.45 + 0.1 * s(7.0);
+                a[5] = -0.3 - 0.1 * s(7.0);
                 a[6] = -2.9;
-                a[8] = -0.45 - 0.1 * s(7.0);
+                a[8] = 0.3 + 0.1 * s(7.0);
                 a[0] = -0.25;
             }
             Emote::Floss => {
@@ -217,18 +219,24 @@ impl Emote {
                 a[8] = 0.55 * beat;
                 a[3] = 0.45 * side;
                 a[6] = -0.45 * side;
-                a[11] = -0.12 * beat;
-                a[14] = -0.12 * beat;
+                // The legs lean against the hips' sway (set in `apply`)
+                // so the feet stay planted, and step a little.
+                a[11] = 0.22 * beat;
+                a[14] = 0.22 * beat;
+                a[9] = 0.12 * side;
+                a[12] = -0.12 * side;
                 a[2] = 0.08 * beat;
             }
             Emote::Dab => {
-                a[0] = 0.55;
-                a[1] = -0.55;
-                a[3] = -0.35;
-                a[5] = 2.25;
-                a[6] = -1.45;
-                a[7] = -0.95;
-                a[8] = -0.2;
+                // As the wheel's icon: the right arm folded across the chest
+                // at shoulder height, the left one out and up, the head
+                // dropped towards the folded arm.
+                a[0] = 0.5;
+                a[1] = 0.35;
+                a[2] = 0.3;
+                a[3] = -1.6;
+                a[4] = -1.25;
+                a[8] = -2.05;
             }
             Emote::TPose => {
                 a[5] = PI / 2.0;
@@ -243,26 +251,30 @@ impl Emote {
                 a[2] = 0.18;
             }
             Emote::Facepalm => {
+                // The right hand on the face (inwards is a negative y for
+                // the right arm), the head bowed into it.
                 a[0] = 0.4 + 0.05 * s(4.0);
-                a[3] = -2.1;
-                a[4] = 0.55;
+                a[3] = -1.85;
+                a[4] = -0.75;
             }
             Emote::NarutoRun => {
+                // Arms straight out behind, legs running; the body leans
+                // forward in `apply`.
                 let run = (secs * 14.0).cos();
-                a[0] = 0.25;
-                a[3] = 1.35;
-                a[6] = 1.35;
-                a[5] = 0.15;
-                a[8] = -0.15;
-                a[9] = run * 1.1;
-                a[12] = -run * 1.1;
+                a[0] = -0.15;
+                a[3] = 1.55;
+                a[6] = 1.55;
+                a[5] = 0.12;
+                a[8] = -0.12;
+                a[9] = run * 1.0;
+                a[12] = -run * 1.0;
             }
             Emote::SuperFacepalm => {
                 a[0] = 0.45 + 0.05 * s(4.0);
-                a[3] = -2.1;
-                a[4] = 0.55;
-                a[6] = -2.1;
-                a[7] = -0.55;
+                a[3] = -1.85;
+                a[4] = -0.6;
+                a[6] = -1.85;
+                a[7] = 0.6;
             }
         }
         a
@@ -290,6 +302,36 @@ impl Emote {
             for axis in 0..3 {
                 let from = part.rotate_angle[axis];
                 part.rotate_angle[axis] = from + (a[i * 3 + axis] - from) * k;
+            }
+        }
+        if self == Emote::NarutoRun {
+            // Leaning forward the way sneaking bends the model, further.
+            let ease = |v: &mut f32, to: f32| *v += (to - *v) * k;
+            ease(&mut m.body.rotate_angle[0], 0.6);
+            for leg in [&mut m.right_leg, &mut m.left_leg] {
+                ease(&mut leg.rotation_point[1], 9.0);
+                ease(&mut leg.rotation_point[2], 5.0);
+            }
+            ease(&mut m.head.rotation_point[1], 1.0);
+            m.headwear.rotation_point = m.head.rotation_point;
+        }
+        if self == Emote::Floss {
+            // The hips sway against the arms: the body swings about the
+            // neck, carrying the hips (and the shoulders) sideways, while
+            // the legs lean the other way (in `target`) so the feet stay.
+            let sway = -0.22 * (ms as f32 / 1000.0 * PI * 3.0).sin() * k;
+            m.body.rotate_angle[2] = sway;
+            let (sin, cos) = sway.sin_cos();
+            let at = |x: f32, y: f32| (x * cos - y * sin, x * sin + y * cos);
+            for (leg, x) in [(&mut m.right_leg, -1.9f32), (&mut m.left_leg, 1.9)] {
+                let (px, py) = at(x, 12.0);
+                leg.rotation_point[0] = px;
+                leg.rotation_point[1] = py;
+            }
+            for (arm, x) in [(&mut m.right_arm, -5.0f32), (&mut m.left_arm, 5.0)] {
+                let (px, py) = at(x, 2.0);
+                arm.rotation_point[0] = px;
+                arm.rotation_point[1] = py;
             }
         }
         m.headwear.rotate_angle = m.head.rotate_angle;

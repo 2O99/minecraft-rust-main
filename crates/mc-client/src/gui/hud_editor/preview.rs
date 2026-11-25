@@ -846,7 +846,11 @@ mod tests {
         let mut c = ModulePreviewContainer::new(0.5, 10, 20, 370, 85);
         c.load(&cb);
         let shown: Vec<usize> = c.modules().collect();
-        assert_eq!(shown, (0..cb.modules.len() - 1).collect::<Vec<_>>());
+        let expected: Vec<usize> = (0..cb.modules.len())
+            .filter(|&i| cb.modules[i].name != NOTIFICATIONS)
+            .collect();
+        assert_eq!(shown, expected);
+        assert_eq!(shown.len() + 2, cb.modules.len());
         assert_eq!(c.b.scale, 0.5);
         assert_eq!((c.scroll.x2, c.scroll.y2), (10, 20));
     }

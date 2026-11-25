@@ -10,6 +10,39 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// What the world's post pass does this frame: the motion blur, the
+/// Color Saturation mod's colour change and the Container Blur's blur.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PostParams {
+    /// The motion blur's `Phosphor` uniform, `None` with the blur off.
+    pub phosphor: Option<[f32; 3]>,
+    /// "Old Blur"'s shader.
+    pub old: bool,
+    /// Hue (degrees), saturation, brightness and contrast (identity:
+    /// `[0, 1, 1, 1]`).
+    pub color: [f32; 4],
+    /// The blur's radius in pixels (0: none).
+    pub blur: f32,
+}
+
+impl Default for PostParams {
+    fn default() -> Self {
+        PostParams {
+            phosphor: None,
+            old: false,
+            color: [0.0, 1.0, 1.0, 1.0],
+            blur: 0.0,
+        }
+    }
+}
+
+impl PostParams {
+    /// Whether the pass changes anything.
+    pub fn is_active(&self) -> bool {
+        self.phosphor.is_some() || self.color != [0.0, 1.0, 1.0, 1.0] || self.blur > 0.0
+    }
+}
+
 /// The targets and pipeline of the blur.
 pub struct MotionBlur {
     size: (u32, u32),
@@ -88,7 +121,7 @@ impl MotionBlur {
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("motion blur uniforms"),
-            size: 16,
+            size: 48,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -158,21 +191,33 @@ impl MotionBlur {
         &self.scene
     }
 
-    /// Blur the scene into `out` with the `Phosphor` uniform (`old`:
-    /// "Old Blur"'s shader).
+    /// Draw the scene into `out` through the post pass.
     pub fn record(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         out: &wgpu::TextureView,
-        phosphor: [f32; 3],
-        old: bool,
+        p: &PostParams,
     ) {
-        let params = [
+        let phosphor = p.phosphor.unwrap_or([1.0; 3]);
+        let mode = match (p.phosphor, p.old) {
+            (None, _) => 0.0,
+            (Some(_), false) => 1.0,
+            (Some(_), true) => 2.0,
+        };
+        let params: [f32; 12] = [
             phosphor[0],
             phosphor[1],
             phosphor[2],
-            f32::from(u8::from(old)),
+            mode,
+            p.color[0].to_radians(),
+            p.color[1],
+            p.color[2],
+            p.color[3],
+            p.blur,
+            0.0,
+            0.0,
+            0.0,
         ];
         queue.write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&params));
         let prev = self.current.load(Ordering::Relaxed);

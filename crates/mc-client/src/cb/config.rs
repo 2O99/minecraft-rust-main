@@ -871,12 +871,10 @@ mod tests {
         cb.load();
         let pdir = cb.profiles_dir();
         std::fs::create_dir_all(&pdir).unwrap();
-        // A mod the port lacks, before Particles in Java's order.
-        let unported = *JAVA_ORDER
-            .iter()
-            .take_while(|n| **n != PARTICLES)
-            .find(|n| cb.module(n).is_none())
-            .unwrap();
+        // A mod the port lacks (a staff mod, now every player mod is in).
+        let unported = *JAVA_ORDER.iter().find(|n| cb.module(n).is_none()).unwrap();
+        let before_particles = JAVA_ORDER.iter().position(|n| *n == unported)
+            < JAVA_ORDER.iter().position(|n| *n == PARTICLES);
         std::fs::write(
             pdir.join("PvP.cfg"),
             format!(
@@ -948,7 +946,7 @@ mod tests {
         let section = format!("[{unported}]");
         let ks = lines.iter().position(|l| *l == section).unwrap();
         let pa = lines.iter().position(|l| *l == "[Particles]").unwrap();
-        assert!(ks < pa);
+        assert_eq!(ks < pa, before_particles);
         assert_eq!(
             &lines[ks..ks + 5],
             &[

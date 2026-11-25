@@ -454,6 +454,9 @@ const MESH_QUEUE_BUDGET_MS: f32 = 2.0;
 /// unlimited.
 const FRAMERATE_MAX: u32 = 260;
 
+/// How long a fullscreen window may be unfocused before it is minimised.
+const UNFOCUS_GRACE: Duration = Duration::from_millis(400);
+
 struct App {
     opts: Options,
     assets: Option<Assets>,
@@ -547,6 +550,14 @@ struct App {
     /// `Minecraft.currentlyBorderless`: the fullscreen display is
     /// CheatBreaker's borderless window.
     currently_borderless: bool,
+    /// When the fullscreen window lost the focus, until it is minimised:
+    /// a focus that comes back within [`UNFOCUS_GRACE`] (a display mode
+    /// switch, an overlay or a notification popping up) keeps it.
+    unfocused_since: Option<Instant>,
+    /// The Zans Minimap's last image and when it was drawn.
+    minimap: Option<(mc_client::cb::mods::minimap::SharedMap, Instant)>,
+    /// When the display last went in or out of fullscreen.
+    fullscreen_toggled: Option<Instant>,
     /// LWJGL's display modes, which a fullscreen display switches between
     /// on Windows; elsewhere (no desktop mode) the window system's own
     /// fullscreen is used.
@@ -882,6 +893,9 @@ impl App {
             focused: true,
             fullscreen: false,
             currently_borderless: false,
+            unfocused_since: None,
+            minimap: None,
+            fullscreen_toggled: None,
             display: mc_client::display::Display::new(),
             seen_fullscreen_options: (false, false),
             chunk_load_timer: 0.0,
@@ -1900,6 +1914,15 @@ impl App {
             sky: self.sky_options(),
             perspective: self.cb.perspective(),
             free_look: self.drag_to_look.enabled.then_some(self.drag_to_look.look),
+            nametag: mc_client::cb::mods::nametag::NametagStyle::of(
+                self.cb.module(mc_client::cb::mods::NAMETAG),
+            ),
+            block_overlay: mc_client::cb::mods::block_overlay::BlockOverlay::of(
+                self.cb.module(mc_client::cb::mods::BLOCK_OVERLAY),
+            ),
+            hitbox: mc_client::cb::mods::hitbox::Hitbox::of(
+                self.cb.module(mc_client::cb::mods::HITBOX),
+            ),
         }
     }
 
@@ -2031,6 +2054,8 @@ impl App {
             mouse_delta: [self.frame_mouse.0 as f32, self.frame_mouse.1 as f32],
             forward_pressed: self.is_down("key.forward"),
             player_list_key: self.is_down("key.playerlist"),
+            username: self.user.username.clone(),
+            resource_packs: self.settings.resource_packs.clone(),
             ..Default::default()
         };
         if let Some(s) = &self.session {
@@ -2050,6 +2075,20 @@ impl App {
                     .name
             });
             (info.player_info, info.max_players) = s.game.player_info_list();
+            info.boss = s
+                .game
+                .remote
+                .as_ref()
+                .and_then(|r| r.bosses.last().map(|b| (b.name.clone(), b.health_scale())));
+            info.pearls_thrown = s.game.pearls_thrown;
+            info.xp_level = s.game.player.xp_level;
+            info.minimap = self.minimap.as_ref().map(|(m, _)| m.clone());
+            info.others = s
+                .game
+                .players
+                .iter()
+                .map(|p| (p.name.clone(), [p.e.pos_x, p.e.pos_y, p.e.pos_z]))
+                .collect();
         }
         info
     }
@@ -2342,6 +2381,29 @@ impl App {
     }
 
     fn apply(&mut self, action: Action) {
+        // The whitelist: an account not on it plays neither a world nor a
+        // server.
+        let plays = match &action {
+            Action::Open(s) => s.is_connecting(),
+            Action::LoadWorld(_)
+            | Action::CreateWorld(_)
+            | Action::Connect(_)
+            | Action::JoinServer(_) => true,
+            _ => false,
+        };
+        if plays && let Some(why) = self.cb.whitelist.refusal(&self.user.username) {
+            self.close_world();
+            while !self.screens.is_empty() {
+                self.pop_screen();
+            }
+            self.push_screen(Box::new(MainMenu::new()));
+            self.push_screen(Box::new(Disconnected::new(
+                "Whitelist",
+                Component::text(why),
+                None,
+            )));
+            return;
+        }
         match action {
             Action::None => {}
             Action::Open(s) => {
@@ -2639,11 +2701,26 @@ impl App {
     /// `Minecraft.runTick`: the screen's `updateScreen`, then the world
     /// while the game is not paused.
     fn run_tick(&mut self) {
+        // Taken off the whitelist while playing: back to the title screen.
+        if self.session.is_some()
+            && self.cb.whitelist.verdict(&self.user.username)
+                == mc_client::cb::whitelist::Verdict::Denied
+        {
+            self.apply(Action::LoadWorld(std::path::PathBuf::new()));
+            return;
+        }
         self.poll_pending_join();
         // CheatBreaker's TickEvent, before the screen's input and update.
         self.cb_tick();
         // An emote is seen from the front, and the view comes back after.
-        self.cb.cosmetics.tick(self.clock_ms, &mut self.third_person);
+        self.cb
+            .cosmetics
+            .tick(self.clock_ms, &mut self.third_person);
+        // Shared with the other players of the port.
+        let worn = self.cb.cosmetics.worn.clone();
+        self.cb
+            .cosmetics_sync
+            .publish(&self.user.username, &worn, self.clock_ms);
         self.tick_looks();
         if let Some((mut ctx, screens)) = ctx!(self)
             && let Some(top) = screens.last_mut()
@@ -2674,7 +2751,14 @@ impl App {
         if !paused {
             self.tick_textures();
         }
-        if paused || self.session.is_none() {
+        if paused {
+            if let Some(s) = self.session.as_mut() {
+                s.game.tick_paused();
+                self.play_world_events();
+            }
+            return;
+        }
+        if self.session.is_none() {
             return;
         }
         let input = self.tick_input();
@@ -2769,15 +2853,18 @@ impl App {
             .is_some_and(|m| m.enabled);
         mc_client::cb::mods::hit_fix::publish(hit_fix);
         // The Time Changer: the time the sky and the light show.
-        let daylight = self
-            .session
-            .as_ref()
-            .is_some_and(|s| s.game.daylight_cycle);
+        let daylight = self.session.as_ref().is_some_and(|s| s.game.daylight_cycle);
         let (sky_time, horizon) = mc_client::cb::mods::time_changer::tick(&mut self.cb, daylight);
+        let env = mc_client::cb::mods::environment_changer::Environment::of(
+            self.cb.module(mc_client::cb::mods::ENVIRONMENT_CHANGER),
+        );
         if let Some(s) = self.session.as_mut() {
             s.game.effects.cb = particles;
             s.game.visual_day_time = sky_time;
             s.game.horizon_offset = horizon;
+            // The Environment Changer's weather.
+            s.game.weather.forced = env.forced;
+            s.game.weather.snow = env.snow;
         }
     }
 
@@ -2955,8 +3042,11 @@ impl App {
         // Minecraft.runTick, before the in-game keys.
         self.display_keys(lwjgl, repeat);
         // CheatBreaker's KeyboardEvent: the mods' toggle key bindings.
-        if self.session.is_some() {
+        if let Some(s) = self.session.as_mut() {
             self.cb.key_pressed(lwjgl);
+            // The Auto Text mod's lines go out as typed chat.
+            let lines = mc_client::cb::mods::auto_text::take(&mut self.cb);
+            s.game.player.sent_chat.extend(lines);
         }
         if lwjgl == 1 {
             // Minecraft.runTick: Escape → displayInGameMenu.
@@ -3060,6 +3150,55 @@ impl App {
         if code == F3 {
             self.show_debug = !self.show_debug;
         }
+    }
+
+    /// The Zans Minimap's image: drawn again when the player crosses into
+    /// another block (at most every 100 ms), each second for the blocks
+    /// that change, and when its size changes; dropped while the mod is
+    /// off.
+    fn update_minimap(&mut self) {
+        use mc_client::cb::mods::minimap;
+        let wanted = minimap::wanted_radius(self.cb.module(mc_client::cb::mods::MINIMAP));
+        let (Some(radius), Some(s)) = (wanted, self.session.as_ref()) else {
+            self.minimap = None;
+            return;
+        };
+        let e = &s.game.entity.e;
+        let center = (e.pos_x.floor() as i32, e.pos_z.floor() as i32);
+        let due = match &self.minimap {
+            None => true,
+            Some((img, at)) => {
+                let age = at.elapsed();
+                img.radius != radius
+                    || age >= Duration::from_secs(1)
+                    || (img.center != center && age >= Duration::from_millis(100))
+            }
+        };
+        if !due {
+            return;
+        }
+        let generation = self.minimap.as_ref().map_or(0, |(m, _)| m.generation + 1);
+        let img = minimap::render_map(&s.game.world, center.0, center.1, radius, generation);
+        self.minimap = Some((std::sync::Arc::new(img), Instant::now()));
+    }
+
+    /// The world's post pass this frame (the motion blur, Color Saturation
+    /// and Container Blur), `None` when it changes nothing.
+    fn post_params(&self, height: u32) -> Option<mc_render::motion_blur::PostParams> {
+        use mc_client::cb::mods;
+        let blur = self.motion_blur();
+        let p = mc_render::motion_blur::PostParams {
+            phosphor: blur.map(|b| b.phosphor),
+            old: blur.is_some_and(|b| b.old),
+            color: mods::color_saturation::color(self.cb.module(mods::COLOR_SATURATION))
+                .unwrap_or([0.0, 1.0, 1.0, 1.0]),
+            blur: mods::container_blur::radius(
+                self.cb.module(mods::CONTAINER_BLUR),
+                self.screens.last().is_some_and(|s| s.is_container()),
+                height,
+            ),
+        };
+        (self.session.is_some() && p.is_active()).then_some(p)
     }
 
     /// The motion blur this frame is drawn with, if any.
@@ -3239,6 +3378,41 @@ impl App {
         }
     }
 
+    /// A fullscreen display still unfocused [`UNFOCUS_GRACE`] after it
+    /// lost the focus (and not just after it went fullscreen): CheatBreaker's
+    /// "Unfullscreen when Unfocused" leaves fullscreen, otherwise LWJGL
+    /// minimises it and gives the desktop its own mode back
+    /// (`WindowsDisplay.appActivate`); the borderless window is not a
+    /// fullscreen one to LWJGL unless an `ofFullscreenMode` was switched to.
+    fn leave_unfocused_fullscreen(&mut self) {
+        let Some(since) = self.unfocused_since else {
+            return;
+        };
+        if self.focused || !self.fullscreen {
+            self.unfocused_since = None;
+            return;
+        }
+        let settling = self
+            .fullscreen_toggled
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
+        if since.elapsed() < UNFOCUS_GRACE || settling {
+            return;
+        }
+        self.unfocused_since = None;
+        use mc_client::cb::global::UNFULLSCREEN_WHEN_UNFOCUSED;
+        if self.cb.global.bool(UNFULLSCREEN_WHEN_UNFOCUSED) {
+            self.toggle_fullscreen();
+        } else if self.display.is_fullscreen() {
+            // Only a display switched to another mode (an OptiFine
+            // "Fullscreen Mode") is minimised, for the desktop to get its
+            // own mode back; at the desktop's size the window stays.
+            if let Some(w) = &self.window {
+                w.set_minimized(true);
+            }
+            self.display.deactivate();
+        }
+    }
+
     /// `Minecraft.toggleFullscreen`. Fullscreen is the primary display in
     /// its desktop mode, or in the `ofFullscreenMode` one OptiFine's
     /// `Config.checkDisplayMode` switches to; with CheatBreaker's
@@ -3248,6 +3422,8 @@ impl App {
     /// Leaving it gives the window its launch size back
     /// (`tempDisplayWidth`, `tempDisplayHeight`).
     fn toggle_fullscreen(&mut self) {
+        self.fullscreen_toggled = Some(Instant::now());
+        self.unfocused_since = None;
         use winit::dpi::{PhysicalPosition, PhysicalSize};
         use winit::window::Fullscreen;
         let Some(window) = self.window.clone() else {
@@ -3343,11 +3519,8 @@ impl App {
     /// switches to when its size differs. That one failing sets the option
     /// back to "Default" and saves it, as `checkDisplayMode` does.
     fn enter_display_mode(&mut self, desktop: mc_client::of_options::DisplayMode) {
-        if !self.currently_borderless
-            && let Err(code) = self.display.switch(desktop)
-        {
-            eprintln!("Couldn't toggle fullscreen: failed to set display mode ({code})");
-        }
+        // The desktop's own mode needs no switch: the window just covers
+        // the screen, and a lost focus leaves it where it is.
         let want = mc_client::of_options::fullscreen_mode(
             &self.display.available,
             desktop,
@@ -3450,7 +3623,11 @@ impl App {
         self.look_motion = (0.0, 0.0);
         self.cursor_motion.forget();
         let Some(w) = &self.window else { return };
+        // Raw Mouse Input: the device's own motion (Windows' raw input)
+        // rather than the cursor's, as on the other systems.
+        let raw = self.cb.global.bool(mc_client::cb::global::RAW_MOUSE_INPUT);
         self.look_from_cursor = cfg!(windows)
+            && !raw
             && self.blank_cursor.is_some()
             && w.set_cursor_grab(CursorGrabMode::Confined).is_ok();
         if self.look_from_cursor {
@@ -3776,6 +3953,7 @@ impl App {
                 glint: self.cb.glint(),
                 hit_color: self.cb.hit_color(),
                 cosmetics: self.cb.cosmetics.worn.clone(),
+                others: self.cb.cosmetics_sync.others(self.clock_ms),
             };
             let _t = mc_client::frame_profile::start(mc_client::frame_profile::Span::Scene);
             let tile_entities: Vec<(i32, i32, i32)> = s
@@ -3894,12 +4072,31 @@ impl App {
     /// Render one frame (world, then the HUD and the current screen).
     /// Captures return the pixels.
     fn render_frame(&mut self, capture: bool) -> Result<Option<Vec<u8>>, String> {
+        self.update_minimap();
+        // The Nick Hider: the font draws the account's name as the nick.
+        mc_render::font::set_name_filter(mc_client::cb::mods::nick_hider::replacement(
+            self.cb.module(mc_client::cb::mods::NICK_HIDER),
+            &self.user.username,
+        ));
         let list = self.draw_list();
         // The chunk list borrows `self.session`'s chunk buffers, which
         // nothing below replaces.
         let list: Vec<DrawChunk<'static>> = unsafe { std::mem::transmute(list) };
         let vsync = self.settings.vsync;
-        let blur = self.motion_blur();
+        let blur = self.post_params(self.renderer.as_ref().map_or(480, |r| r.size().1));
+        // A display mode switch (fullscreen at another resolution) resizes
+        // the window before its Resized event arrives: the surface follows
+        // the window now, as a surface of the old size is refused.
+        let window_size = self
+            .window
+            .as_ref()
+            .map(|w| w.inner_size())
+            .filter(|s| s.width > 0 && s.height > 0);
+        if let (false, Some(size), Some(r)) = (capture, window_size, self.renderer.as_ref())
+            && r.size() != (size.width, size.height)
+        {
+            self.resized(size.width, size.height);
+        }
         let renderer = self.renderer.as_mut().ok_or("no renderer")?;
         // Display.setVSyncEnabled when the option changes.
         renderer.set_vsync(vsync);
@@ -4020,7 +4217,7 @@ impl App {
             (&world, self.gui.as_ref(), self.tess.as_ref(), blur)
         {
             record_world(renderer, tess, gui, &mut frame, w, None);
-            renderer.record_motion_blur(&mut frame, b.phosphor, b.old);
+            renderer.record_motion_blur(&mut frame, &b);
             if let Some(l) = &hud_list {
                 gui.draw(
                     &renderer.device,
@@ -4443,7 +4640,9 @@ impl ApplicationHandler for App {
         #[cfg(windows)]
         let attrs = {
             use winit::platform::windows::WindowAttributesExtWindows;
-            attrs.with_taskbar_icon(akeno_icon().or_else(|| window_icon(assets, "icons/icon_32x32.png")))
+            attrs.with_taskbar_icon(
+                akeno_icon().or_else(|| window_icon(assets, "icons/icon_32x32.png")),
+            )
         };
         let window = Arc::new(
             event_loop
@@ -4594,6 +4793,7 @@ impl ApplicationHandler for App {
         // A minimised window has nothing to show: the game goes on (ticks,
         // the connection) without drawing, a frame each few milliseconds.
         let minimized = window.is_minimized() == Some(true);
+        self.leave_unfocused_fullscreen();
         self.run_frame(event_loop, !minimized);
         event_loop.set_control_flow(if minimized {
             winit::event_loop::ControlFlow::wait_duration(Duration::from_millis(5))
@@ -4648,6 +4848,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(true) => {
                 self.focused = true;
+                self.unfocused_since = None;
                 // WindowsDisplay.appActivate(true): a fullscreen display
                 // takes its mode again (restoreDisplayMode).
                 self.display.activate();
@@ -4669,16 +4870,11 @@ impl ApplicationHandler for App {
                 // own mode back (`WindowsDisplay.appActivate`); the
                 // borderless window is not a fullscreen one to LWJGL unless
                 // an `ofFullscreenMode` was switched to.
+                // Both wait a moment: a focus that only blinks away
+                // (Windows switching the display mode, an overlay) leaves
+                // the game as it was.
                 if self.fullscreen {
-                    use mc_client::cb::global::UNFULLSCREEN_WHEN_UNFOCUSED;
-                    if self.cb.global.bool(UNFULLSCREEN_WHEN_UNFOCUSED) {
-                        self.toggle_fullscreen();
-                    } else if !self.currently_borderless || self.display.is_fullscreen() {
-                        if let Some(w) = &self.window {
-                            w.set_minimized(true);
-                        }
-                        self.display.deactivate();
-                    }
+                    self.unfocused_since = Some(Instant::now());
                 }
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -4725,6 +4921,29 @@ impl ApplicationHandler for App {
     }
 }
 
+/// A crash leaves `crash-reports/crash-<time>-client.txt` in the game
+/// folder (the game has no console when started from the launcher), with
+/// what went wrong and where.
+fn install_crash_report(game_dir: &std::path::Path) {
+    let dir = game_dir.join("crash-reports");
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default(info);
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let thread = std::thread::current();
+        let text = format!(
+            "---- Minecraft Crash Report (native client) ----\n\n\
+             Time (unix): {secs}\nThread: {}\n\n{info}\n\n{}\n",
+            thread.name().unwrap_or("?"),
+            std::backtrace::Backtrace::force_capture(),
+        );
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join(format!("crash-{secs}-client.txt")), text);
+    }));
+}
+
 fn main() {
     tracing_subscriber::fmt::init();
     mc_client::frame_profile::init();
@@ -4739,6 +4958,7 @@ fn main() {
     // default of every thread created after, and this is the game thread.
     mc_client::cpu_profile::install(opts.cpu_profile);
     mc_client::memory::install(opts.max_memory_mb);
+    install_crash_report(&opts.game_dir);
     let event_loop = EventLoop::new().expect("failed to create event loop");
     let mut app = App::new(opts);
     event_loop.run_app(&mut app).expect("event loop failed");

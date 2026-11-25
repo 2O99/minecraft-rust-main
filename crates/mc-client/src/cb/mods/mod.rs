@@ -7,20 +7,33 @@
 use super::module::Module;
 
 pub mod armor_status;
+pub mod auto_text;
+pub mod block_overlay;
+pub mod boss_bar;
 pub mod chat;
 pub mod clock;
+pub mod color_saturation;
 pub mod combat;
 pub mod combo_counter;
+pub mod container_blur;
+pub mod cooldowns;
 pub mod coordinates;
 pub mod cps;
+pub mod direction_hud;
+pub mod environment_changer;
 pub mod fps;
 pub mod hit_fix;
+pub mod hitbox;
 pub mod key_strokes;
 pub mod keymod;
 pub mod memory_usage;
 pub mod minifeast;
-// pub mod pack_display;
-// pub mod ping;
+pub mod minimap;
+pub mod nametag;
+pub mod nick_hider;
+pub mod notifications;
+pub mod pack_display;
+pub mod ping;
 pub mod player_list;
 pub mod potion_counter;
 pub mod potion_effects;
@@ -78,10 +91,14 @@ pub const HIT_FIX: &str = "Hit Fix";
 pub const VIGNETTE: &str = "Vignette";
 pub const TIME_CHANGER: &str = "Time Changer";
 pub const MINIFEAST: &str = "MiniFeast";
+/// From the Taller client.
+pub const HITBOX: &str = "Hitbox";
+pub const COLOR_SATURATION: &str = "Color Saturation";
+pub const CONTAINER_BLUR: &str = "Container Blur";
 
 /// `ModuleManager.playerMods` followed by `staffMods`, by name: the order
 /// `ConfigManager.writeProfile` writes their sections in.
-pub const JAVA_ORDER: [&str; 52] = [
+pub const JAVA_ORDER: [&str; 55] = [
     COORDINATES,
     MINIMAP,
     TOGGLE_SPRINT,
@@ -124,6 +141,9 @@ pub const JAVA_ORDER: [&str; 52] = [
     VIGNETTE,
     TIME_CHANGER,
     MINIFEAST,
+    HITBOX,
+    COLOR_SATURATION,
+    CONTAINER_BLUR,
     // staffMods: never ported, their sections only kept.
     "xray",
     "nametags",
@@ -396,6 +416,7 @@ pub fn play(ops: &[DrawOp], l: &mut mc_render::DrawList, ctx: &mut crate::gui::C
 pub fn build() -> Vec<Module> {
     vec![
         coordinates::module(),
+        minimap::module(),
         toggle_sprint::module(),
         potion_effects::module(),
         armor_status::module(),
@@ -403,10 +424,19 @@ pub fn build() -> Vec<Module> {
         scoreboard::module(),
         player_list::module(),
         chat::module(),
+        boss_bar::module(),
+        cooldowns::module(),
+        notifications::module(),
+        direction_hud::module(),
+        environment_changer::module(),
         super::glint::module(),
         super::crosshair::module(),
         super::hit_color::module(),
         super::particles::module(),
+        nametag::module(),
+        nick_hider::module(),
+        auto_text::module(),
+        block_overlay::module(),
         super::pack_tweaks::module(),
         super::perspective::module(),
         cps::module(),
@@ -417,16 +447,19 @@ pub fn build() -> Vec<Module> {
         sprint_reset_counter::module(),
         reach_display::module(),
         server_address::module(),
-        // ping::module(),
+        ping::module(),
         clock::module(),
         saturation::module(),
-        // pack_display::module(),
+        pack_display::module(),
         super::motion_blur::module(),
         keymod::module(),
         hit_fix::module(),
         vignette::module(),
         time_changer::module(),
         minifeast::module(),
+        hitbox::module(),
+        color_saturation::module(),
+        container_blur::module(),
     ]
 }
 

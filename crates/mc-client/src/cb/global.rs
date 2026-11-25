@@ -28,6 +28,7 @@ pub const UNFOCUSED_FPS: &str = "Unfocused FPS";
 pub const MAIN_MENU_FPS: &str = "Main Menu FPS";
 pub const ENABLE_TEAM_VIEW: &str = "Enable Team View";
 pub const CURRENT_MENU: &str = "Current Menu";
+pub const RAW_MOUSE_INPUT: &str = "Raw Mouse Input";
 pub const MOD_LIST: &str = "Mod List";
 pub const DARK_MODE: &str = "Dark Mode";
 pub const CUSTOMIZATION_LEVEL: &str = "Customization Level";
@@ -283,6 +284,9 @@ pub fn settings() -> Settings {
     add(Setting::label("Display Settings"));
     add(Setting::new(BORDERLESS_FULLSCREEN, false));
     add(Setting::new(UNFULLSCREEN_WHEN_UNFOCUSED, false));
+    add(Setting::new(RAW_MOUSE_INPUT, false).desc(
+        "Turn the camera with the mouse's own movement, without Windows' pointer speed or \"Enhance pointer precision\". Applies the next time the mouse is grabbed.",
+    ));
     add(Setting::label("Hud Editor Settings"));
     add(Setting::choice(MOD_LIST, "Normal", &["Normal", "Compact"]).level(Level::Advanced));
     add(Setting::new(DARK_MODE, false).desc("Switch between light and dark mode."));
@@ -434,7 +438,8 @@ mod tests {
             .map(|x| x.name.as_str())
             .collect();
         // CheatBreaker's and the newer FPS Boost's four.
-        assert_eq!(names.len(), 83);
+        // and the port's Raw Mouse Input.
+        assert_eq!(names.len(), 84);
         assert_eq!(names[0], SHOW_DEBUG_OUTPUT);
         assert_eq!(names[names.len() - 1], "Emote Radial color");
         assert_eq!(s.int(MAIN_MENU_FPS), 90);
