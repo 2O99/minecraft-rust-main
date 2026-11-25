@@ -18,7 +18,55 @@ use mc_protocol::status::{StatusError, read_packet, write_packet};
 use std::collections::VecDeque;
 use std::io::{BufReader, BufWriter, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+
+/// Which protocol the server speaks: 1.7.10's own, or 1.8's through a
+/// translator.
+#[derive(Debug, Clone, Default)]
+pub enum Wire {
+    #[default]
+    V5,
+    V47(Arc<mc_protocol::v47::Translator>),
+}
+
+impl Wire {
+    fn read<R: Read>(&self, r: &mut R) -> Result<(i32, mc_protocol::PacketBuffer), StatusError> {
+        match self {
+            Wire::V5 => read_packet(r),
+            Wire::V47(t) => mc_protocol::v47::read_frame(r, t.threshold()),
+        }
+    }
+
+    fn decode(
+        &self,
+        id: i32,
+        payload: mc_protocol::PacketBuffer,
+    ) -> Result<Vec<ServerPacket>, mc_protocol::play::PlayError> {
+        match self {
+            Wire::V5 => decode_frame(id, payload).map(|p| vec![p]),
+            Wire::V47(t) => t.decode(id, payload),
+        }
+    }
+
+    fn write<W: Write>(&self, w: &mut W, packet: &ClientPacket) -> std::io::Result<()> {
+        let encoded = match self {
+            Wire::V5 => packet.encode().map(Some),
+            Wire::V47(t) => t.encode(packet),
+        };
+        match encoded {
+            Ok(Some((id, payload))) => match self {
+                Wire::V5 => write_packet(w, id, &payload),
+                Wire::V47(t) => mc_protocol::v47::write_frame(w, id, &payload, t.threshold()),
+            },
+            Ok(None) => Ok(()),
+            Err(e) => {
+                tracing::warn!("Could not encode {packet:?}: {e}");
+                Ok(())
+            }
+        }
+    }
+}
 
 /// The two ciphers of an encrypted connection, each where the login left
 /// it.
@@ -83,6 +131,16 @@ impl Connection {
     /// Take over a connection the login left in the PLAY state, encrypted
     /// when the login turned encryption on.
     pub fn new(stream: TcpStream, ciphers: Option<Ciphers>) -> std::io::Result<Self> {
+        Self::with_wire(stream, ciphers, Wire::V5)
+    }
+
+    /// [`Connection::new`] for a server speaking `wire`.
+    pub fn with_wire(
+        stream: TcpStream,
+        ciphers: Option<Ciphers>,
+        wire: Wire,
+    ) -> std::io::Result<Self> {
+        let write_wire = wire.clone();
         let read_half = stream.try_clone()?;
         let write_half = stream.try_clone()?;
         let (source, sink): (Box<dyn Read + Send>, Box<dyn Write + Send>) = match ciphers {
@@ -101,30 +159,40 @@ impl Connection {
             .name("Netty Client IO #0".into())
             .spawn(move || {
                 let mut r = BufReader::with_capacity(1 << 16, source);
-                loop {
-                    let reason = match read_packet(&mut r) {
-                        Ok((id, payload)) => match decode_frame(id, payload) {
-                            // `Packet.hasPriority`: Netty's thread handles
-                            // these at once (`NetworkManager.channelRead0`)
-                            // instead of queueing them for the game. The
-                            // keep-alive is answered even while the game is
-                            // busy, and a kick ends the connection with its
-                            // own reason before the socket closes.
-                            Ok(ServerPacket::KeepAlive { id }) => {
-                                let _ = replies.send(ClientPacket::KeepAlive { id });
-                                continue;
-                            }
-                            Ok(ServerPacket::Disconnect { json }) => {
-                                let reason = Component::from_json_str(&json)
-                                    .unwrap_or_else(|_| Component::text(json));
-                                let _ = in_tx.send(Incoming::Closed(reason));
-                                return;
-                            }
-                            Ok(packet) => {
-                                if in_tx.send(Incoming::Packet(Box::new(packet))).is_err() {
-                                    return;
+                'frames: loop {
+                    let reason = match wire.read(&mut r) {
+                        Ok((id, payload)) => match wire.decode(id, payload) {
+                            Ok(packets) => {
+                                for packet in packets {
+                                    match packet {
+                                        // `Packet.hasPriority`: Netty's thread
+                                        // handles these at once
+                                        // (`NetworkManager.channelRead0`)
+                                        // instead of queueing them for the
+                                        // game. The keep-alive is answered
+                                        // even while the game is busy, and a
+                                        // kick ends the connection with its
+                                        // own reason before the socket closes.
+                                        ServerPacket::KeepAlive { id } => {
+                                            let _ = replies.send(ClientPacket::KeepAlive { id });
+                                        }
+                                        ServerPacket::Disconnect { json } => {
+                                            let reason = Component::from_json_str(&json)
+                                                .unwrap_or_else(|_| Component::text(json));
+                                            let _ = in_tx.send(Incoming::Closed(reason));
+                                            return;
+                                        }
+                                        packet => {
+                                            if in_tx
+                                                .send(Incoming::Packet(Box::new(packet)))
+                                                .is_err()
+                                            {
+                                                return;
+                                            }
+                                        }
+                                    }
                                 }
-                                continue;
+                                continue 'frames;
                             }
                             Err(e) => internal_exception(&format!(
                                 "io.netty.handler.codec.DecoderException: java.io.IOException: {e}"
@@ -142,14 +210,7 @@ impl Connection {
             .spawn(move || {
                 let mut w = BufWriter::new(sink);
                 for packet in out_rx {
-                    let ok = match packet.encode() {
-                        Ok((id, payload)) => write_packet(&mut w, id, &payload).is_ok(),
-                        Err(e) => {
-                            tracing::warn!("Could not encode {packet:?}: {e}");
-                            true
-                        }
-                    };
-                    if !ok {
+                    if write_wire.write(&mut w, &packet).is_err() {
                         // The reader sees the socket fail too and reports it.
                         return;
                     }
@@ -394,6 +455,48 @@ mod tests {
         );
         conn.send(ClientPacket::Chat {
             message: "encrypted".into(),
+        });
+        server.join().unwrap();
+    }
+
+    /// A 1.8 server: compression switched on in PLAY, a keep-alive answered
+    /// in 1.8's layout, chat with its position byte.
+    #[test]
+    fn a_1_8_connection_translates_both_ways() {
+        use mc_protocol::v47::{read_frame, write_frame};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut p = mc_protocol::PacketBuffer::new();
+            p.write_var_int(64);
+            write_frame(&mut s, 0x46, &p, -1).unwrap();
+            let mut p = mc_protocol::PacketBuffer::new();
+            p.write_var_int(300);
+            write_frame(&mut s, 0x00, &p, 64).unwrap();
+            let (id, mut b) = read_frame(&mut s, 64).unwrap();
+            assert_eq!((id, b.read_var_int().unwrap()), (0x00, 300));
+            let mut p = mc_protocol::PacketBuffer::new();
+            p.write_string(&format!(r#"{{"text":"{}"}}"#, "x".repeat(100)))
+                .unwrap();
+            p.write_byte(0);
+            write_frame(&mut s, 0x02, &p, 64).unwrap();
+            let (id, mut b) = read_frame(&mut s, 64).unwrap();
+            assert_eq!((id, b.read_string(100).unwrap().as_str()), (0x01, "hi"));
+        });
+        let stream = TcpStream::connect(addr).unwrap();
+        let wire = Wire::V47(Arc::new(mc_protocol::v47::Translator::new()));
+        let mut conn = Connection::with_wire(stream, None, wire).unwrap();
+        let packet = loop {
+            if let Some(p) = conn.receive() {
+                break p;
+            }
+            assert!(conn.is_open(), "{:?}", conn.exit_message());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(matches!(packet, ServerPacket::Chat { .. }));
+        conn.send(ClientPacket::Chat {
+            message: "hi".into(),
         });
         server.join().unwrap();
     }

@@ -2484,7 +2484,7 @@ impl App {
                 // is in the PLAY state, GuiConnecting still showing.
                 let j = *j;
                 let server = j.server.clone();
-                match Connection::new(j.stream, j.ciphers) {
+                match Connection::with_wire(j.stream, j.ciphers, j.wire) {
                     Ok(conn) => {
                         self.pending = Some(Box::new(Remote::new(conn, j.server, j.name, j.uuid)))
                     }

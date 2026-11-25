@@ -386,7 +386,9 @@ impl Rows<'_> {
             );
             l.bind(TextureId::WHITE);
         }
-        let too_new = st.version > mc_protocol::PROTOCOL_VERSION;
+        // 1.8 servers are spoken to in their own protocol.
+        let too_new = st.version > mc_protocol::PROTOCOL_VERSION
+            && st.version != mc_protocol::v47::PROTOCOL_VERSION;
         let too_old = st.version < mc_protocol::PROTOCOL_VERSION;
         let mismatch = too_new || too_old;
         let f = &ctx.fonts.vanilla;
@@ -1290,6 +1292,8 @@ pub struct Joined {
     pub stream: std::net::TcpStream,
     /// The ciphers an online-mode login turned on.
     pub ciphers: Option<crate::net::Ciphers>,
+    /// The protocol the server speaks.
+    pub wire: crate::net::Wire,
     pub server: ServerData,
     /// `GameProfile` from `S02PacketLoginSuccess`.
     pub uuid: String,
@@ -1394,6 +1398,7 @@ fn encrypted_login(
     session: &Session,
     accounts: &Mutex<AccountStore>,
     request: (&str, &[u8], &[u8]),
+    wire: &crate::net::Wire,
 ) -> Result<(LoginReply, crate::net::Ciphers), Box<Outcome>> {
     use mc_protocol::crypt::{Cfb8, CipherReader, RsaPublicKey, new_shared_key, server_id_hash};
     let (server_id, public_key, verify_token) = request;
@@ -1445,10 +1450,21 @@ fn encrypted_login(
             Err(JoinError::Other(message)) => return Err(login_failed(Component::text(message))),
         }
     }
-    mc_protocol::login::send_encryption_response(stream, &key, &secret, verify_token)
-        .map_err(|e| internal(&e))?;
+    match wire {
+        crate::net::Wire::V47(t) => {
+            mc_protocol::v47::send_encryption_response(stream, t, &key, &secret, verify_token)
+        }
+        crate::net::Wire::V5 => {
+            mc_protocol::login::send_encryption_response(stream, &key, &secret, verify_token)
+        }
+    }
+    .map_err(|e| internal(&e))?;
     let mut reader = CipherReader::new(&mut *stream, Cfb8::new(&secret));
-    let reply = mc_protocol::login::read_reply(&mut reader).map_err(|e| internal(&e))?;
+    let reply = match wire {
+        crate::net::Wire::V47(t) => mc_protocol::v47::read_login_reply(&mut reader, t),
+        crate::net::Wire::V5 => mc_protocol::login::read_reply(&mut reader),
+    }
+    .map_err(|e| internal(&e))?;
     let (_, decrypt) = reader.into_parts();
     Ok((
         reply,
@@ -1494,13 +1510,26 @@ fn connect(
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_nodelay(true);
     *state.lock().unwrap() = ConnState::Authorizing;
-    let first = mc_protocol::login::start(
-        &mut stream,
-        protocol,
-        &addr.host,
-        addr.port,
-        &session.username,
-    );
+    // A server that answered the ping with a newer protocol (and so does
+    // not take 1.7.10 clients) is spoken to as a 1.8 client.
+    let wire = if protocol == mc_protocol::PROTOCOL_VERSION && ping.version > protocol {
+        tracing::info!("Server is protocol {}, connecting as 1.8", ping.version);
+        crate::net::Wire::V47(std::sync::Arc::new(mc_protocol::v47::Translator::new()))
+    } else {
+        crate::net::Wire::V5
+    };
+    let first = match &wire {
+        crate::net::Wire::V47(t) => {
+            mc_protocol::v47::login_start(&mut stream, t, &addr.host, addr.port, &session.username)
+        }
+        crate::net::Wire::V5 => mc_protocol::login::start(
+            &mut stream,
+            protocol,
+            &addr.host,
+            addr.port,
+            &session.username,
+        ),
+    };
     let reply = match first {
         Ok(LoginReply::EncryptionRequest {
             server_id,
@@ -1508,7 +1537,7 @@ fn connect(
             verify_token,
         }) => {
             let request = (server_id.as_str(), &public_key[..], &verify_token[..]);
-            match encrypted_login(&mut stream, data, session, accounts, request) {
+            match encrypted_login(&mut stream, data, session, accounts, request, &wire) {
                 Ok((reply, ciphers)) => Ok((reply, Some(ciphers))),
                 Err(outcome) => return *outcome,
             }
@@ -1528,6 +1557,7 @@ fn connect(
             Outcome::Joined(Box::new(Joined {
                 stream,
                 ciphers,
+                wire,
                 server: data.clone(),
                 uuid,
                 name,
