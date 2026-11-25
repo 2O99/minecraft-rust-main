@@ -42,7 +42,7 @@
 //!   32 (wall), 40 (double plant).
 //!
 //! The remaining special renderers (brewing stand, cauldron interior,
-//! anvil, hopper, cocoa, tripwire, beacon, flower pot, piston arm, and the
+//! anvil, hopper, tripwire, beacon, flower pot, piston arm, and the
 //! tile-entity models drawn by `TileEntitySpecialRenderer`) are drawn as their
 //! collision boxes. See `docs/COMPATIBILITY.md`.
 
@@ -742,6 +742,7 @@ impl ChunkMesher {
             9 => self.rail(out, c),
             23 => self.flat(out, c, 1.0 / 64.0, true),
             13 => self.cactus(out, c),
+            28 => self.cocoa(out, c),
             // Chests: only their tile entity's renderer draws them.
             22 => {}
             _ => {
@@ -964,6 +965,78 @@ impl ChunkMesher {
             [9.0 / 16.0, 6.0 / 16.0],
         ];
         mesh.push_quad(offset(cap, c.x, c.y, c.z), uv, tile, light, color);
+    }
+
+    /// `RenderBlocks.renderBlockCocoa`: the pod, a box whose sides show the
+    /// pod's picture in the right of the texture and whose top and bottom
+    /// show its top-left corner, and the stem, a crossed plane joining it
+    /// to the log. Flat lit, unshaded.
+    fn cocoa<S: MeshSource>(&self, out: &mut ChunkMeshes, c: &Ctx<S>) {
+        let dir = c.meta & 3;
+        let age = ((c.meta & 12) >> 2).min(2) as f32;
+        let tile = c.icon(0);
+        let light = c.own_light();
+        let color = pack_color(0xFFFFFF, 1.0);
+        let mesh = pick_mesh(out, c.def);
+        let w = 4.0 + age * 2.0;
+        let h = 5.0 + age * 2.0;
+        let t = |v: f32| v / 16.0;
+        // Sides: u 15-w..15, v 4..4+h.
+        let (u0, u1, v0, v1) = (t(15.0 - w), t(15.0), t(4.0), t(4.0 + h));
+        let (ox, oz) = match dir {
+            0 => (8.0 - w / 2.0, 15.0 - w),
+            1 => (1.0, 8.0 - w / 2.0),
+            2 => (8.0 - w / 2.0, 1.0),
+            _ => (15.0 - w, 8.0 - w / 2.0),
+        };
+        let (x0, x1) = (t(ox), t(ox + w));
+        let (y0, y1) = (t(12.0 - h), 0.75);
+        let (z0, z1) = (t(oz), t(oz + w));
+        let side_uv = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
+        let sides = [
+            [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
+            [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]],
+            [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]],
+            [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+        ];
+        for f in sides {
+            mesh.push_quad(offset(f, c.x, c.y, c.z), side_uv, tile, light, color);
+        }
+        // Top and bottom: u and v 0..w (one texel less once ripe).
+        let s = t(if age >= 2.0 { w - 1.0 } else { w });
+        let top = [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]];
+        let top_uv = [[0.0, s], [s, s], [s, 0.0], [0.0, 0.0]];
+        mesh.push_quad(offset(top, c.x, c.y, c.z), top_uv, tile, light, color);
+        let bottom = [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]];
+        let bottom_uv = [[0.0, 0.0], [s, 0.0], [s, s], [0.0, s]];
+        mesh.push_quad(offset(bottom, c.x, c.y, c.z), bottom_uv, tile, light, color);
+        // The stem: u 12..16, v 0..4, a plane from the pod's top to the log.
+        let (mut su0, mut su1) = (t(12.0), t(16.0));
+        let (sv0, sv1) = (0.0, t(4.0));
+        let (sx, sz) = match dir {
+            0 => (8.0, 12.0),
+            1 => (0.0, 8.0),
+            2 => (8.0, 0.0),
+            _ => (12.0, 8.0),
+        };
+        if dir == 0 || dir == 3 {
+            std::mem::swap(&mut su0, &mut su1);
+        }
+        let (x0, x1) = (t(sx), t(sx + 4.0));
+        let (y0, y1) = (0.75, 1.0);
+        let (z0, z1) = (t(sz), t(sz + 4.0));
+        let (corners, uv) = if dir == 0 || dir == 2 {
+            (
+                [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
+                [[su1, sv1], [su0, sv1], [su0, sv0], [su1, sv0]],
+            )
+        } else {
+            (
+                [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]],
+                [[su0, sv1], [su1, sv1], [su1, sv0], [su0, sv0]],
+            )
+        };
+        self.double_quad(mesh, c, corners, uv, tile, light, color);
     }
 
     /// A flat quad lying just above the floor (redstone wire, lily pads).

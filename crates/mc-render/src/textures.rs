@@ -672,7 +672,12 @@ pub fn block_icon(def: &BlockDef, meta: u8, side: u8) -> Option<&'static str> {
         "packed_ice" => "ice_packed",
         "end_stone" => "end_stone",
         "dragon_egg" => "dragon_egg",
-        "cocoa" => "cocoa_stage_2",
+        // `BlockCocoa.getCocoaIcon(age)`.
+        "cocoa" => match (meta & 12) >> 2 {
+            0 => "cocoa_stage_0",
+            1 => "cocoa_stage_1",
+            _ => "cocoa_stage_2",
+        },
         "vine" => "vine",
         "waterlily" => "waterlily",
         "web" => "web",
