@@ -786,7 +786,14 @@ fn render_wings(t: &mut Tess, age: f32, sneak: bool, scale: f32) {
     }
     let size = 0.15;
     t.scale(size, size, size);
+    // RenderDragon draws its wings with face culling: the membrane is a
+    // box of no thickness, whose top and bottom (different parts of the
+    // texture) would fight over the same pixels and flicker. The mirrored
+    // wing culls front faces, as RenderDragon's `glCullFace(GL_FRONT)`.
+    let saved = t.state;
+    t.state.cull = true;
     for side in [1.0f32, -1.0] {
+        t.cull_front = side < 0.0;
         t.push();
         t.scale(side, 1.0, 1.0);
         t.translate(-12.0 * scale, 0.0, 0.0);
@@ -798,6 +805,8 @@ fn render_wings(t: &mut Tess, age: f32, sneak: bool, scale: f32) {
         tip.render(t, scale);
         t.pop();
     }
+    t.cull_front = false;
+    t.state = saved;
     t.pop();
 }
 

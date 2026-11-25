@@ -341,6 +341,9 @@ pub struct Tess {
     /// length it was given relative to the modelview's scale (the short
     /// normals of `RenderArrow`).
     pub rescale_normal: bool,
+    /// `glCullFace(GL_FRONT)` for a mirrored model: quads are wound the
+    /// other way, so culling keeps the faces that point out of it.
+    pub cull_front: bool,
     derived: Derived,
 }
 
@@ -362,6 +365,7 @@ impl Tess {
             target: (target_w.max(1), target_h.max(1)),
             quad_normals: None,
             rescale_normal: false,
+            cull_front: false,
             derived: Derived::default(),
         }
     }
@@ -614,8 +618,13 @@ impl Tess {
             self.record_normal(n);
         }
         self.begin(6);
-        self.vertices
-            .extend_from_slice(&[v[0], v[1], v[2], v[0], v[2], v[3]]);
+        if self.cull_front {
+            self.vertices
+                .extend_from_slice(&[v[0], v[2], v[1], v[0], v[3], v[2]]);
+        } else {
+            self.vertices
+                .extend_from_slice(&[v[0], v[1], v[2], v[0], v[2], v[3]]);
+        }
     }
 
     /// One quad with a colour per vertex, each multiplied by the current

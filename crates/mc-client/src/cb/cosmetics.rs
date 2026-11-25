@@ -219,8 +219,12 @@ impl Emote {
                 a[8] = 0.55 * beat;
                 a[3] = 0.45 * side;
                 a[6] = -0.45 * side;
-                a[11] = -0.12 * beat;
-                a[14] = -0.12 * beat;
+                // The legs lean against the hips' sway (set in `apply`)
+                // so the feet stay planted, and step a little.
+                a[11] = 0.22 * beat;
+                a[14] = 0.22 * beat;
+                a[9] = 0.12 * side;
+                a[12] = -0.12 * side;
                 a[2] = 0.08 * beat;
             }
             Emote::Dab => {
@@ -310,6 +314,25 @@ impl Emote {
             }
             ease(&mut m.head.rotation_point[1], 1.0);
             m.headwear.rotation_point = m.head.rotation_point;
+        }
+        if self == Emote::Floss {
+            // The hips sway against the arms: the body swings about the
+            // neck, carrying the hips (and the shoulders) sideways, while
+            // the legs lean the other way (in `target`) so the feet stay.
+            let sway = -0.22 * (ms as f32 / 1000.0 * PI * 3.0).sin() * k;
+            m.body.rotate_angle[2] = sway;
+            let (sin, cos) = sway.sin_cos();
+            let at = |x: f32, y: f32| (x * cos - y * sin, x * sin + y * cos);
+            for (leg, x) in [(&mut m.right_leg, -1.9f32), (&mut m.left_leg, 1.9)] {
+                let (px, py) = at(x, 12.0);
+                leg.rotation_point[0] = px;
+                leg.rotation_point[1] = py;
+            }
+            for (arm, x) in [(&mut m.right_arm, -5.0f32), (&mut m.left_arm, 5.0)] {
+                let (px, py) = at(x, 2.0);
+                arm.rotation_point[0] = px;
+                arm.rotation_point[1] = py;
+            }
         }
         m.headwear.rotate_angle = m.head.rotate_angle;
     }
