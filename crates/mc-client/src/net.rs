@@ -56,8 +56,13 @@ impl Wire {
         };
         match encoded {
             Ok(Some((id, payload))) => match self {
+                Wire::V47(t) => {
+                    for (rid, reply) in t.take_replies() {
+                        mc_protocol::v47::write_frame(w, rid, &reply, t.threshold())?;
+                    }
+                    mc_protocol::v47::write_frame(w, id, &payload, t.threshold())
+                }
                 Wire::V5 => write_packet(w, id, &payload),
-                Wire::V47(t) => mc_protocol::v47::write_frame(w, id, &payload, t.threshold()),
             },
             Ok(None) => Ok(()),
             Err(e) => {

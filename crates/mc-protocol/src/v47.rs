@@ -608,6 +608,9 @@ struct State {
 pub struct Translator {
     threshold: AtomicI32,
     state: Mutex<State>,
+    /// Answers 1.8 expects that the 1.7.10 game has no packet for (the
+    /// resource pack status), written ahead of the game's next packet.
+    replies: Mutex<Vec<(i32, PacketBuffer)>>,
 }
 
 impl Default for Translator {
@@ -627,7 +630,20 @@ impl Translator {
         Translator {
             threshold: AtomicI32::new(-1),
             state: Mutex::new(State::default()),
+            replies: Mutex::new(Vec::new()),
         }
+    }
+
+    /// The answers queued while decoding, for the writer to send first.
+    pub fn take_replies(&self) -> Vec<(i32, PacketBuffer)> {
+        std::mem::take(&mut *self.replies.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn reply(&self, id: i32, b: PacketBuffer) {
+        self.replies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, b));
     }
 
     /// The compression threshold, below zero while it is off.
@@ -1559,8 +1575,37 @@ impl Translator {
                 self.set_threshold(b.read_var_int()?);
                 Ok(vec![])
             }
-            // Server difficulty, combat event, camera, world border, title,
-            // tab header/footer, resource pack, entity NBT.
+            // `S45PacketTitle`: 1.7.10 has no title, so the title and the
+            // subtitle go to chat, where messages like "/login" are seen.
+            0x45 => {
+                let action = b.read_var_int()?;
+                let json = if (0..=1).contains(&action) {
+                    b.read_string(32767)?
+                } else {
+                    b.set_read_pos(b.len());
+                    return Ok(vec![]);
+                };
+                if json_text(&json).trim().is_empty() {
+                    return Ok(vec![]);
+                }
+                one(ServerPacket::Chat { json })
+            }
+            // `S48PacketResourcePackSend`: servers that wait for the answer
+            // hold the player in place until it comes. Answer as a 1.8
+            // client that took the pack: accepted, then loaded.
+            0x48 => {
+                let _url = b.read_string(32767)?;
+                let hash = b.read_string(40)?;
+                for status in [3, 0] {
+                    let mut r = PacketBuffer::new();
+                    r.write_string(&hash)?;
+                    r.write_var_int(status);
+                    self.reply(0x19, r);
+                }
+                Ok(vec![])
+            }
+            // Server difficulty, combat event, camera, world border, tab
+            // header/footer, entity NBT.
             0x41..=0x49 => {
                 b.set_read_pos(b.len());
                 Ok(vec![])
@@ -2167,5 +2212,27 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn resource_packs_are_answered_and_titles_shown() {
+        let t = Translator::new();
+        let mut b = PacketBuffer::new();
+        b.write_string("http://pack").unwrap();
+        b.write_string("abc").unwrap();
+        assert!(t.decode(0x48, b).unwrap().is_empty());
+        let replies = t.take_replies();
+        assert_eq!(replies.len(), 2);
+        let mut r = replies[0].1.clone();
+        assert_eq!(replies[0].0, 0x19);
+        assert_eq!(r.read_string(40).unwrap(), "abc");
+        assert_eq!(r.read_var_int().unwrap(), 3);
+        assert!(t.take_replies().is_empty());
+
+        let mut b = PacketBuffer::new();
+        b.write_var_int(0);
+        b.write_string("{\"text\":\"/login\"}").unwrap();
+        let p = t.decode(0x45, b).unwrap();
+        assert!(matches!(p[..], [ServerPacket::Chat { .. }]));
     }
 }
