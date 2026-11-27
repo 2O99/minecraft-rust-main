@@ -1503,21 +1503,94 @@ fn connect(
     } else {
         mc_protocol::PROTOCOL_VERSION
     };
+    // A server that answered the ping with a newer protocol (and so does
+    // not take 1.7.10 clients), or that refused 1.7.10 before, is spoken to
+    // as a 1.8 client.
+    static NEEDS_1_8: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let known = NEEDS_1_8.lock().unwrap().iter().any(|s| s == ip);
+    let v47 = || crate::net::Wire::V47(std::sync::Arc::new(mc_protocol::v47::Translator::new()));
+    let as_1_8 = protocol == mc_protocol::PROTOCOL_VERSION && (ping.version > protocol || known);
+    if as_1_8 {
+        tracing::info!("Server is protocol {}, connecting as 1.8", ping.version);
+        return login(
+            sock,
+            &addr,
+            data,
+            session,
+            accounts,
+            state,
+            cancelled,
+            protocol,
+            v47(),
+        )
+        .0;
+    }
+    let (outcome, refused) = login(
+        sock,
+        &addr,
+        data,
+        session,
+        accounts,
+        state,
+        cancelled,
+        protocol,
+        crate::net::Wire::V5,
+    );
+    // A 1.8 server whose ping claims 1.7.10 (some proxies echo the client's
+    // version) turns 1.7.10 away at login: try again as 1.8, and keep its
+    // answer only if that gets further.
+    if refused && protocol == mc_protocol::PROTOCOL_VERSION {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return outcome;
+        }
+        tracing::info!("Refused as 1.7.10, trying again as 1.8");
+        let (second, refused_again) = login(
+            sock,
+            &addr,
+            data,
+            session,
+            accounts,
+            state,
+            cancelled,
+            protocol,
+            v47(),
+        );
+        if !refused_again {
+            NEEDS_1_8.lock().unwrap().push(ip.to_string());
+            return second;
+        }
+    }
+    outcome
+}
+
+/// One login attempt over a new connection, speaking `wire`. The flag says
+/// whether the server turned the client away before encryption (a kick at
+/// login, or the connection dropped), which a server that wants another
+/// protocol does.
+#[allow(clippy::too_many_arguments)]
+fn login(
+    sock: std::net::SocketAddr,
+    addr: &servers::ServerAddress,
+    data: &ServerData,
+    session: &Session,
+    accounts: &Mutex<AccountStore>,
+    state: &Mutex<ConnState>,
+    cancelled: &std::sync::atomic::AtomicBool,
+    protocol: i32,
+    wire: crate::net::Wire,
+) -> (Outcome, bool) {
+    use std::time::Duration;
+    let failed = |reason: String| Outcome::Failed {
+        title: "connect.failed",
+        reason: translated("disconnect.genericReason", vec![Component::text(reason)]),
+    };
     let mut stream = match std::net::TcpStream::connect_timeout(&sock, Duration::from_secs(30)) {
         Ok(s) => s,
-        Err(e) => return failed(format!("java.net.ConnectException: {e}")),
+        Err(e) => return (failed(format!("java.net.ConnectException: {e}")), true),
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_nodelay(true);
     *state.lock().unwrap() = ConnState::Authorizing;
-    // A server that answered the ping with a newer protocol (and so does
-    // not take 1.7.10 clients) is spoken to as a 1.8 client.
-    let wire = if protocol == mc_protocol::PROTOCOL_VERSION && ping.version > protocol {
-        tracing::info!("Server is protocol {}, connecting as 1.8", ping.version);
-        crate::net::Wire::V47(std::sync::Arc::new(mc_protocol::v47::Translator::new()))
-    } else {
-        crate::net::Wire::V5
-    };
     let first = match &wire {
         crate::net::Wire::V47(t) => {
             mc_protocol::v47::login_start(&mut stream, t, &addr.host, addr.port, &session.username)
@@ -1539,35 +1612,41 @@ fn connect(
             let request = (server_id.as_str(), &public_key[..], &verify_token[..]);
             match encrypted_login(&mut stream, data, session, accounts, request, &wire) {
                 Ok((reply, ciphers)) => Ok((reply, Some(ciphers))),
-                Err(outcome) => return *outcome,
+                Err(outcome) => return (*outcome, false),
             }
         }
         other => other.map(|reply| (reply, None)),
     };
     match reply {
-        Ok((LoginReply::Disconnect(reason), _)) => Outcome::Failed {
-            title: "connect.failed",
-            reason,
-        },
+        Ok((LoginReply::Disconnect(reason), ciphers)) => (
+            Outcome::Failed {
+                title: "connect.failed",
+                reason,
+            },
+            ciphers.is_none(),
+        ),
         Ok((LoginReply::Success { uuid, name }, ciphers)) => {
             if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
-                return failed("Aborted".into());
+                return (failed("Aborted".into()), false);
             }
-            Outcome::Joined(Box::new(Joined {
-                stream,
-                ciphers,
-                wire,
-                server: data.clone(),
-                uuid,
-                name,
-            }))
+            (
+                Outcome::Joined(Box::new(Joined {
+                    stream,
+                    ciphers,
+                    wire,
+                    server: data.clone(),
+                    uuid,
+                    name,
+                })),
+                false,
+            )
         }
         // A second request once the connection is encrypted.
         Ok((LoginReply::EncryptionRequest { .. }, _)) => {
-            failed("Unexpected encryption request".into())
+            (failed("Unexpected encryption request".into()), false)
         }
-        Err(e) => failed(e.to_string()),
+        Err(e) => (failed(e.to_string()), true),
     }
 }
 
