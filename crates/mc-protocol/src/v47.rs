@@ -499,6 +499,12 @@ fn particle_name(id: i32, args: &[i32]) -> Option<String> {
     }
 }
 
+/// Plugin channels whose payload is one string: bare bytes in 1.7.10, a
+/// VarInt-prefixed string in 1.8.
+fn string_channel(channel: &str) -> bool {
+    matches!(channel, "MC|Brand" | "MC|ItemName")
+}
+
 /// `S2DPacketOpenWindow` type names as the 1.7.10 inventory types.
 fn window_type(name: &str) -> u8 {
     match name {
@@ -1537,7 +1543,13 @@ impl Translator {
             }
             0x3F => {
                 let channel = b.read_string(20)?;
-                let data = b.read_bytes(b.remaining())?;
+                let mut data = b.read_bytes(b.remaining())?;
+                if string_channel(&channel) {
+                    let mut d = PacketBuffer::from_bytes(data.clone());
+                    if let Ok(text) = d.read_string(32767) {
+                        data = text.into_bytes();
+                    }
+                }
                 one(ServerPacket::CustomPayload { channel, data })
             }
             0x40 => one(ServerPacket::Disconnect {
@@ -1880,6 +1892,12 @@ impl Translator {
             }
             ClientPacket::CustomPayload { channel, data } => {
                 b.write_string(channel)?;
+                if string_channel(channel) {
+                    // 1.7.10 sends these as bare bytes, 1.8 as a string with
+                    // its VarInt length (a server would read "vanilla"'s
+                    // `v` as a length of 118).
+                    b.write_var_int(data.len() as i32);
+                }
                 b.write_bytes(data);
                 0x17
             }
@@ -2089,6 +2107,22 @@ mod tests {
         assert_eq!(id, 0x0B);
         b.read_var_int().unwrap();
         assert_eq!(b.read_byte().unwrap(), 3);
+    }
+
+    #[test]
+    fn the_brand_goes_out_as_a_1_8_string() {
+        let t = Translator::new();
+        let (id, mut b) = t
+            .encode(&ClientPacket::CustomPayload {
+                channel: "MC|Brand".into(),
+                data: b"vanilla".to_vec(),
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(id, 0x17);
+        assert_eq!(b.read_string(20).unwrap(), "MC|Brand");
+        assert_eq!(b.read_string(100).unwrap(), "vanilla");
+        assert_eq!(b.remaining(), 0);
     }
 
     #[test]
