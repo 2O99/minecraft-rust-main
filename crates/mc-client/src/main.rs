@@ -2484,6 +2484,9 @@ impl App {
                 // is in the PLAY state, GuiConnecting still showing.
                 let j = *j;
                 let server = j.server.clone();
+                if let mc_client::net::Wire::V47(t) = &j.wire {
+                    t.set_log(&self.opts.game_dir.join("v47-debug.log"));
+                }
                 match Connection::with_wire(j.stream, j.ciphers, j.wire) {
                     Ok(conn) => {
                         self.pending = Some(Box::new(Remote::new(conn, j.server, j.name, j.uuid)))

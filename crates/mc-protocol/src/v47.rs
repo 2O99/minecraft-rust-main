@@ -611,6 +611,28 @@ pub struct Translator {
     /// Answers 1.8 expects that the 1.7.10 game has no packet for (the
     /// resource pack status), written ahead of the game's next packet.
     replies: Mutex<Vec<(i32, PacketBuffer)>>,
+    /// A trace of the packets that matter for movement, for finding why a
+    /// server pulls the player back (`set_log`).
+    log: Mutex<Option<DebugLog>>,
+}
+
+#[derive(Debug)]
+struct DebugLog {
+    file: std::fs::File,
+    written: usize,
+    started: std::time::Instant,
+}
+
+/// The trace stops growing past this.
+const LOG_LIMIT: usize = 4 << 20;
+
+/// Incoming packets left out of the trace: keep-alives, time, chunks,
+/// blocks and the movement of other entities.
+fn noisy(id: i32) -> bool {
+    matches!(
+        id,
+        0x00 | 0x03 | 0x04 | 0x0F | 0x12 | 0x14..=0x1A | 0x1C | 0x20..=0x26 | 0x28 | 0x29 | 0x2A | 0x33 | 0x35 | 0x38
+    )
 }
 
 impl Default for Translator {
@@ -631,7 +653,40 @@ impl Translator {
             threshold: AtomicI32::new(-1),
             state: Mutex::new(State::default()),
             replies: Mutex::new(Vec::new()),
+            log: Mutex::new(None),
         }
+    }
+
+    /// Trace this connection's movement packets to `path` (overwritten).
+    pub fn set_log(&self, path: &std::path::Path) {
+        if let Ok(file) = std::fs::File::create(path) {
+            *self.log.lock().unwrap_or_else(|e| e.into_inner()) = Some(DebugLog {
+                file,
+                written: 0,
+                started: std::time::Instant::now(),
+            });
+        }
+    }
+
+    fn note(&self, line: impl FnOnce() -> String) {
+        let mut guard = self.log.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(log) = guard.as_mut() else {
+            return;
+        };
+        if log.written > LOG_LIMIT {
+            return;
+        }
+        let mut text = line();
+        if text.len() > 400 {
+            let mut cut = 400;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+        }
+        let text = format!("{:>8} {text}\n", log.started.elapsed().as_millis());
+        log.written += text.len();
+        let _ = log.file.write_all(text.as_bytes());
     }
 
     /// The answers queued while decoding, for the writer to send first.
@@ -734,7 +789,37 @@ impl Translator {
 
     /// Decode one 1.8 clientbound PLAY packet as the 1.7.10 packets that
     /// stand for it (none for those 1.7.10 has nothing like).
-    pub fn decode(&self, id: i32, mut b: PacketBuffer) -> Result<Vec<ServerPacket>, PlayError> {
+    pub fn decode(&self, id: i32, b: PacketBuffer) -> Result<Vec<ServerPacket>, PlayError> {
+        if id == 0x08 {
+            let mut raw = b.clone();
+            self.note(|| {
+                let mut f = || -> Result<String, PlayError> {
+                    Ok(format!(
+                        "<- S08 raw x={} y={} z={} yaw={} pitch={} flags={:#04x} (last sent {:?})",
+                        raw.read_double()?,
+                        raw.read_double()?,
+                        raw.read_double()?,
+                        raw.read_float()?,
+                        raw.read_float()?,
+                        raw.read_byte()?,
+                        self.state().pos,
+                    ))
+                };
+                f().unwrap_or_else(|e| format!("<- S08 unreadable: {e}"))
+            });
+        }
+        let len = b.len();
+        let out = self.decode_inner(id, b);
+        if !noisy(id) {
+            self.note(|| match &out {
+                Ok(p) => format!("<- {id:#04x} ({len} bytes) {p:?}"),
+                Err(e) => format!("<- {id:#04x} ({len} bytes) ERROR {e}"),
+            });
+        }
+        out
+    }
+
+    fn decode_inner(&self, id: i32, mut b: PacketBuffer) -> Result<Vec<ServerPacket>, PlayError> {
         let b = &mut b;
         let one = |p: ServerPacket| Ok(vec![p]);
         match id {
@@ -1715,6 +1800,18 @@ impl Translator {
     /// Encode one packet the game sends as a 1.8 client writes it. `None`
     /// for one 1.8 has no use for.
     pub fn encode(&self, p: &ClientPacket) -> Result<Option<(i32, PacketBuffer)>, PlayError> {
+        let out = self.encode_inner(p);
+        if !matches!(p, ClientPacket::KeepAlive { .. } | ClientPacket::Player { on_ground: true }) {
+            self.note(|| match &out {
+                Ok(Some((id, _))) => format!("-> {id:#04x} {p:?}"),
+                Ok(None) => format!("-> (dropped) {p:?}"),
+                Err(e) => format!("-> ERROR {e} {p:?}"),
+            });
+        }
+        out
+    }
+
+    fn encode_inner(&self, p: &ClientPacket) -> Result<Option<(i32, PacketBuffer)>, PlayError> {
         let mut b = PacketBuffer::new();
         let id = match p {
             ClientPacket::KeepAlive { id } => {
