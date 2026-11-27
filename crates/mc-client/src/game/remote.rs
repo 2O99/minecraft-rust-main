@@ -558,6 +558,7 @@ impl Game {
         self.players.clear();
         self.items.clear();
         self.falling.clear();
+        self.holograms.clear();
         self.projectiles.clear();
         self.bolts.clear();
         self.effects.clear();
@@ -925,8 +926,20 @@ impl Game {
                 entity_id,
                 kind,
                 metadata,
+                x,
+                y,
+                z,
                 ..
             } => {
+                if kind == crate::entity::hologram::KIND {
+                    self.holograms.retain(|h| h.entity_id != entity_id);
+                    self.holograms.push(crate::entity::hologram::Hologram::new(
+                        entity_id,
+                        [x, y, z],
+                        &metadata,
+                    ));
+                    return;
+                }
                 if let Some(b) = Boss::spawned(entity_id, kind, &metadata)
                     && let Some(r) = self.remote.as_mut()
                 {
@@ -987,7 +1000,9 @@ impl Game {
                 {
                     b.update(&metadata);
                 }
-                if let Some(r) = self.find_entity(entity_id) {
+                if let Some(h) = self.holograms.iter_mut().find(|h| h.entity_id == entity_id) {
+                    h.update(&metadata);
+                } else if let Some(r) = self.find_entity(entity_id) {
                     self.apply_metadata(r, metadata);
                 }
             }
@@ -1454,6 +1469,7 @@ impl Game {
         self.players.retain(|p| p.e.entity_id != id);
         self.items.retain(|p| p.e.entity_id != id);
         self.falling.retain(|p| p.e.entity_id != id);
+        self.holograms.retain(|h| h.entity_id != id);
         self.projectiles.retain(|p| p.entity().entity_id != id);
         if self.pointed_entity == Some(id) {
             self.pointed_entity = None;
@@ -1567,6 +1583,12 @@ impl Game {
     /// over three ticks. (The server never moves the local player this
     /// way.)
     fn move_entity(&mut self, id: i32, (dx, dy, dz): (i8, i8, i8), look: Option<(i8, i8)>) {
+        if let Some(h) = self.holograms.iter_mut().find(|h| h.entity_id == id) {
+            h.server_pos[0] += dx as i32;
+            h.server_pos[1] += dy as i32;
+            h.server_pos[2] += dz as i32;
+            return;
+        }
         let Some(r) = self.find_entity(id).filter(|r| *r != EntityRef::Local) else {
             return;
         };
@@ -1591,6 +1613,10 @@ impl Game {
 
     /// `handleEntityTeleport`: an absolute position, 1/64 block up.
     fn teleport_entity(&mut self, id: i32, (x, y, z): (i32, i32, i32), yaw: i8, pitch: i8) {
+        if let Some(h) = self.holograms.iter_mut().find(|h| h.entity_id == id) {
+            h.server_pos = [x, y, z];
+            return;
+        }
         let Some(r) = self.find_entity(id).filter(|r| *r != EntityRef::Local) else {
             return;
         };

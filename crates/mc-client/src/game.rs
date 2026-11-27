@@ -231,6 +231,8 @@ pub struct Game {
     pub entity: PlayerEntity,
     pub items: Vec<ItemEntity>,
     pub falling: Vec<FallingBlock>,
+    /// A 1.8 server's armor stands, as the text they float.
+    pub holograms: Vec<crate::entity::hologram::Hologram>,
     /// Arrows, thrown items and fishing hooks a server spawned.
     pub projectiles: Vec<Projectile>,
     /// `effectRenderer`
@@ -395,6 +397,7 @@ impl Game {
             entity,
             items: Vec::new(),
             falling: Vec::new(),
+            holograms: Vec::new(),
             projectiles: Vec::new(),
             effects: EffectRenderer::default(),
             events: Events::default(),

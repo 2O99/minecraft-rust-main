@@ -661,6 +661,9 @@ impl Translator {
                     });
                     continue;
                 }
+                // The stand's flags (small, marker, ...), where the client's
+                // holograms read them.
+                (Kind::ArmorStand, 10) => 20,
                 (Kind::ArmorStand, i) if i >= 10 => continue,
                 // The player's skin parts.
                 (Kind::Player, 10) => continue,
@@ -878,12 +881,12 @@ impl Translator {
                 };
                 if kind == 78 {
                     // An armor stand, mostly the invisible kind servers hang
-                    // names on: an invisible zombie shows its name and what
-                    // it wears.
+                    // names on: mob 30, which 1.7.10 does not have, and
+                    // which the client keeps as a hologram.
                     self.state().kinds.insert(entity_id, Kind::ArmorStand);
                     return one(ServerPacket::SpawnMob {
                         entity_id,
-                        kind: 54,
+                        kind: 30,
                         x,
                         y,
                         z,
@@ -2101,7 +2104,7 @@ mod tests {
         b.write_byte(0);
         b.write_int(0);
         let p = t.decode(0x0E, b).unwrap();
-        assert!(matches!(p[..], [ServerPacket::SpawnMob { kind: 54, .. }]));
+        assert!(matches!(p[..], [ServerPacket::SpawnMob { kind: 30, .. }]));
         let mut b = PacketBuffer::new();
         b.write_var_int(9);
         b.write_byte((4 << 5) | 2);
