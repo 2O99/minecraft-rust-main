@@ -130,6 +130,8 @@ pub struct Connection {
     /// `terminationReason`
     exit_message: Option<Component>,
     open: bool,
+    /// The server speaks 1.8 through the translator.
+    v1_8: bool,
 }
 
 impl Connection {
@@ -145,6 +147,7 @@ impl Connection {
         ciphers: Option<Ciphers>,
         wire: Wire,
     ) -> std::io::Result<Self> {
+        let v1_8 = matches!(wire, Wire::V47(_));
         let write_wire = wire.clone();
         let read_half = stream.try_clone()?;
         let write_half = stream.try_clone()?;
@@ -229,7 +232,13 @@ impl Connection {
             backlog: VecDeque::new(),
             exit_message: None,
             open: true,
+            v1_8,
         })
+    }
+
+    /// Whether the server speaks 1.8 (protocol 47).
+    pub fn is_1_8(&self) -> bool {
+        self.v1_8
     }
 
     /// `NetHandlerPlayClient.addToSendQueue`

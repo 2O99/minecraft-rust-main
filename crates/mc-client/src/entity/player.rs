@@ -170,6 +170,10 @@ pub struct TickEnv {
     /// (`worldObj.isClient`): the server deals the damage, heals, burns
     /// and feeds it, and tells the client.
     pub remote: bool,
+    /// The server speaks 1.8 (through the protocol 47 translator), whose
+    /// anticheats predict 1.8's movement: there a sprint doubles the
+    /// flying speed.
+    pub v1_8: bool,
 }
 
 impl Default for TickEnv {
@@ -181,6 +185,7 @@ impl Default for TickEnv {
             skylight_subtracted: 0,
             raining: false,
             remote: false,
+            v1_8: false,
         }
     }
 }
@@ -1279,7 +1284,10 @@ impl PlayerEntity {
         if state.abilities.flying {
             let my = self.e.motion_y;
             let saved = self.jump_movement_factor;
-            self.jump_movement_factor = state.abilities.fly_speed;
+            // 1.8's EntityPlayer.moveEntityWithHeading flies twice as fast
+            // sprinting; 1.7.10's does not.
+            let sprint = if env.v1_8 && self.sprinting { 2.0 } else { 1.0 };
+            self.jump_movement_factor = state.abilities.fly_speed * sprint;
             self.living_move_with_heading(world, state, strafe, forward, env, events);
             self.e.motion_y = my * 0.6;
             self.jump_movement_factor = saved;
@@ -2306,6 +2314,35 @@ mod tests {
         tick(&mut p, &w, &mut s, &keys, 20);
         let speed = p.e.pos_z - z0;
         assert!((speed - 5.612).abs() < 0.01, "sprint speed {speed}");
+    }
+
+    #[test]
+    fn a_sprint_doubles_flying_speed_only_on_1_8() {
+        let first_step = |v1_8: bool| {
+            let w = flat_world();
+            let mut s = PlayerState::new(GameType::Survival);
+            s.abilities.may_fly = true;
+            s.abilities.flying = true;
+            let mut p = PlayerEntity::new();
+            p.place(8.5, 70.0, -12.0, 0.0, 0.0);
+            p.set_sprinting(&mut s, true);
+            let env = TickEnv {
+                remote: true,
+                v1_8,
+                ..TickEnv::default()
+            };
+            let keys = InputState {
+                forward: true,
+                sprint: true,
+                ..Default::default()
+            };
+            let z0 = p.e.pos_z;
+            p.on_update(&w, &mut s, &keys, &env, &mut Events::default());
+            p.e.pos_z - z0
+        };
+        // fly speed 0.05 × moveForward 0.98, doubled by 1.8's sprint.
+        assert!((first_step(false) - 0.049).abs() < 1e-6, "{}", first_step(false));
+        assert!((first_step(true) - 0.098).abs() < 1e-6, "{}", first_step(true));
     }
 
     #[test]

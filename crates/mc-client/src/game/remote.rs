@@ -443,6 +443,7 @@ impl Game {
             0,
         );
         g.env.remote = true;
+        g.env.v1_8 = remote.conn.is_1_8();
         g.remote = Some(Box::new(remote));
         // There is no client player until the join makes one.
         g.skin_requests.clear();

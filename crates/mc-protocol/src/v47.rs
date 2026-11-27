@@ -918,7 +918,9 @@ impl Translator {
                 st.look = (yaw, pitch);
                 one(ServerPacket::PlayerPosLook {
                     x,
-                    y: y + 1.62,
+                    // posY: the feet plus yOffset, 1.62f widened as 1.7.10 does,
+                    // so the client sends the feet back exactly.
+                    y: y + f64::from(1.62f32),
                     z,
                     yaw,
                     pitch,
@@ -2213,7 +2215,7 @@ mod tests {
             panic!("{p:?}")
         };
         assert_eq!((x, z), (11.0, -3.0));
-        assert!((y - 65.62).abs() < 1e-9);
+        assert_eq!(y - f64::from(1.62f32), 64.0);
     }
 
     #[test]
