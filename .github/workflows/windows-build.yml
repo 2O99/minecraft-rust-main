@@ -1,0 +1,28 @@
+# Builds the client, the launcher and cb-pack on Windows with the MSVC
+# toolchain and keeps them as one artifact, ready to pack.
+name: Windows build
+
+on:
+  push:
+    branches: [main, "claude/**"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release -p mc-client --bin mc-client -p mc-launcher --bin cb-launcher --bin cb-pack
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item target/release/mc-client.exe, target/release/cb-launcher.exe, target/release/cb-pack.exe out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cheatbreaker-build-msvc
+          path: out/
+          retention-days: 14
