@@ -1236,6 +1236,18 @@ impl Translator {
                     return Err(bad(format!("chunk of {size} bytes")));
                 }
                 let data = b.read_bytes(size as usize)?;
+                // A full column with no sections and no bytes unloads it
+                // (`doPreChunk(x, z, false)`), as in 1.7.10.
+                if full && mask == 0 && data.is_empty() {
+                    return one(ServerPacket::ChunkData(ChunkData {
+                        x,
+                        z,
+                        full,
+                        primary: 0,
+                        add: 0,
+                        data: Vec::new(),
+                    }));
+                }
                 let n = mask.count_ones() as usize;
                 let biomes = if full { 256 } else { 0 };
                 let sky = data.len() >= n * 12288 + biomes;
@@ -2333,5 +2345,21 @@ mod tests {
         b.write_string("{\"text\":\"/login\"}").unwrap();
         let p = t.decode(0x45, b).unwrap();
         assert!(matches!(p[..], [ServerPacket::Chat { .. }]));
+    }
+
+    #[test]
+    fn an_empty_full_column_unloads_the_chunk() {
+        let t = Translator::new();
+        let mut b = PacketBuffer::new();
+        b.write_int(3);
+        b.write_int(-4);
+        b.write_boolean(true);
+        b.write_short(0);
+        b.write_var_int(0);
+        let p = t.decode(0x21, b).unwrap();
+        let [ServerPacket::ChunkData(ref c)] = p[..] else {
+            panic!("{p:?}")
+        };
+        assert!(c.is_unload());
     }
 }
