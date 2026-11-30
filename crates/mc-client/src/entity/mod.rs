@@ -10,6 +10,7 @@
 pub mod attributes;
 pub mod effects;
 pub mod falling;
+pub mod hologram;
 pub mod item;
 pub mod lightning;
 pub mod other_player;

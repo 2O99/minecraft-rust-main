@@ -29,6 +29,7 @@ pub mod packet;
 pub mod play;
 pub mod state;
 pub mod status;
+pub mod v47;
 
 pub use buf::{MAX_STRING_BYTES, PacketBuffer, VarIntDecodeError};
 pub use packet::{PROTOCOL_VERSION, PacketId};

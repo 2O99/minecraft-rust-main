@@ -426,6 +426,34 @@ pub fn build_scene(
             entity_fire(&mut t, rc, light, &other.e, rel, cam.view_yaw);
         }
     }
+    // Holograms: only their names, within the 64 blocks names show at.
+    if (!o.hide_gui || o.nametag.when_gui_hidden)
+        && let Some(font) = rc.font
+    {
+        let me = &game.entity.e;
+        for h in game.holograms.iter().filter(|h| h.shows_name()) {
+            let [x, y, z] = h.pos();
+            let (dx, dy, dz) = (x - me.pos_x, y - me.pos_y, z - me.pos_z);
+            if dx * dx + dy * dy + dz * dz >= 64.0 * 64.0 {
+                continue;
+            }
+            let rel = Vec3::new(
+                (x - origin.x) as f32,
+                (y - origin.y) as f32,
+                (z - origin.z) as f32,
+            );
+            player::render_name_tag(
+                &mut t,
+                font,
+                &format!("{}\u{a7}r", h.name),
+                rel,
+                h.height(),
+                (cam.view_yaw, cam.view_pitch),
+                false,
+                &o.nametag,
+            );
+        }
+    }
     for item in game.items.iter().filter(|i| in_view(&i.e)) {
         let pos = item.e.render_pos(o.partial);
         let rel = Vec3::new(
