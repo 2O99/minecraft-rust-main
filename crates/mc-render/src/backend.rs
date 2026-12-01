@@ -386,8 +386,10 @@ pub struct Renderer<'window> {
     pub world: WorldParams,
     /// Present modes the surface supports.
     present_modes: Vec<wgpu::PresentMode>,
-    /// `MCRS_PRESENT=immediate`: see [`tearing_first`].
-    tearing_first: bool,
+    /// The frames handed to the GPU, for [`Self::wait_for_gpu`].
+    in_flight: InFlight<wgpu::SubmissionIndex>,
+    /// `MCRS_NO_GPU_WAIT` leaves [`Self::wait_for_gpu`] out.
+    gpu_wait: bool,
     /// The frame's chunk offsets, and what was last written there.
     instances: crate::frame_vertices::FrameVertices,
     last_instances: Option<(Vec<ChunkInstance>, std::ops::Range<u64>)>,
@@ -418,23 +420,23 @@ fn backend_order() -> Vec<wgpu::Backends> {
 }
 
 /// The present mode for `Display.setVSyncEnabled(vsync)`: with VSync off the
-/// frame rate is not tied to the display. `Mailbox` first: frames still
-/// render as fast as they come, but the display (and a recorder capturing
-/// it, such as OBS's game capture) only ever gets whole ones; `Immediate`
-/// swaps mid-scanout, which at thousands of frames a second tears every
-/// recorded frame. `Fifo` is always supported. With `tearing_first`,
-/// `Immediate` comes first.
+/// frame rate is not tied to the display. `Immediate` first, as wgpu's
+/// `AutoNoVsync` orders them: each frame goes to the display as soon as it
+/// is drawn, tearing where the display is midway through the last one.
+/// `Mailbox` only ever shows whole frames, which a recorder capturing the
+/// screen may want; it comes first with `whole_frames`. `Fifo` is always
+/// supported.
 fn present_mode(
     supported: &[wgpu::PresentMode],
     vsync: bool,
-    tearing_first: bool,
+    whole_frames: bool,
 ) -> wgpu::PresentMode {
     use wgpu::PresentMode::{Immediate, Mailbox};
     if !vsync {
-        let order = if tearing_first {
-            [Immediate, Mailbox]
-        } else {
+        let order = if whole_frames {
             [Mailbox, Immediate]
+        } else {
+            [Immediate, Mailbox]
         };
         for mode in order {
             if supported.contains(&mode) {
@@ -445,12 +447,53 @@ fn present_mode(
     wgpu::PresentMode::Fifo
 }
 
-/// `MCRS_PRESENT=immediate` (a development aid, not part of the game):
-/// with VSync off, frames are swapped in as soon as they are done
-/// (`Immediate`, tearing), not only whole (`Mailbox`), to compare the two
-/// frame rates on a given computer.
-fn tearing_first() -> bool {
-    std::env::var("MCRS_PRESENT").is_ok_and(|v| v.eq_ignore_ascii_case("immediate"))
+/// The frames the surface may queue ahead of the display: one with VSync,
+/// so a frame shows at the refresh after the input it was drawn from, two
+/// without.
+fn frame_latency(vsync: bool) -> u32 {
+    if vsync { 1 } else { 2 }
+}
+
+/// The last frames handed to the GPU, oldest first. The GPU finishes them
+/// in order, so waiting for one waits for those before it too.
+#[derive(Debug)]
+struct InFlight<T> {
+    frames: std::collections::VecDeque<T>,
+}
+
+impl<T> Default for InFlight<T> {
+    fn default() -> Self {
+        Self {
+            frames: std::collections::VecDeque::with_capacity(Self::CAP),
+        }
+    }
+}
+
+impl<T> InFlight<T> {
+    /// More than a few are never waited for: the oldest are let go.
+    const CAP: usize = 8;
+
+    fn push(&mut self, frame: T) {
+        if self.frames.len() == Self::CAP {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(frame);
+    }
+
+    /// Lets go of all but the last `keep` frames, and gives the newest of
+    /// those let go: once it is done, at most `keep` are left to the GPU.
+    fn beyond(&mut self, keep: usize) -> Option<T> {
+        let mut newest = None;
+        while self.frames.len() > keep {
+            newest = self.frames.pop_front();
+        }
+        newest
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.frames.len()
+    }
 }
 
 /// A submitted frame: an on-screen one still to be presented, or a
@@ -477,6 +520,7 @@ impl<'window> Renderer<'window> {
         width: u32,
         height: u32,
         vsync: bool,
+        whole_frames: bool,
     ) -> Result<Self, RenderError> {
         let mut picked = None;
         let mut surface_error = None;
@@ -556,10 +600,10 @@ impl<'window> Renderer<'window> {
             format,
             width: width.max(1),
             height: height.max(1),
-            present_mode: present_mode(&surface_caps.present_modes, vsync, tearing_first()),
+            present_mode: present_mode(&surface_caps.present_modes, vsync, whole_frames),
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: Vec::new(),
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: frame_latency(vsync),
         };
         surface.configure(&device, &config);
 
@@ -737,7 +781,8 @@ impl<'window> Renderer<'window> {
             sampler,
             world: WorldParams::default(),
             present_modes: surface_caps.present_modes.clone(),
-            tearing_first: tearing_first(),
+            in_flight: InFlight::default(),
+            gpu_wait: std::env::var_os("MCRS_NO_GPU_WAIT").is_none(),
             instances: crate::frame_vertices::FrameVertices::new("chunk instances"),
             last_instances: None,
             arena: crate::chunk_arena::ChunkArena::new(),
@@ -752,12 +797,29 @@ impl<'window> Renderer<'window> {
         })
     }
 
-    /// `Display.setVSyncEnabled`
-    pub fn set_vsync(&mut self, vsync: bool) {
-        let mode = present_mode(&self.present_modes, vsync, self.tearing_first);
+    /// `Display.setVSyncEnabled`; with VSync off, `whole_frames` shows only
+    /// whole frames (see [`present_mode`]).
+    pub fn set_vsync(&mut self, vsync: bool, whole_frames: bool) {
+        let mode = present_mode(&self.present_modes, vsync, whole_frames);
         if mode != self.config.present_mode {
             self.config.present_mode = mode;
+            self.config.desired_maximum_frame_latency = frame_latency(vsync);
             self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    /// Before a frame is begun: waits until at most `keep` of the frames
+    /// handed to the GPU are unfinished, so the frame is drawn from input
+    /// read no more than `keep` frames before the GPU gets to it, rather
+    /// than the several the surface would let pile up. With VSync, `0`:
+    /// the frame is begun with the GPU idle.
+    pub fn wait_for_gpu(&mut self, keep: usize) {
+        if !self.gpu_wait {
+            return;
+        }
+        if let Some(frame) = self.in_flight.beyond(keep) {
+            self.device
+                .poll(wgpu::Maintain::WaitForSubmissionIndex(frame));
         }
     }
 
@@ -1434,7 +1496,8 @@ impl<'window> Renderer<'window> {
         } = frame;
         match target {
             FrameTarget::Surface(tex) => {
-                self.queue.submit(std::iter::once(encoder.finish()));
+                let frame = self.queue.submit(std::iter::once(encoder.finish()));
+                self.in_flight.push(frame);
                 Submitted(Some(tex), None)
             }
             FrameTarget::Capture(texture) => {
@@ -1619,24 +1682,55 @@ mod shader_tests {
 
 #[cfg(test)]
 mod present_mode_tests {
-    use super::present_mode;
+    use super::{InFlight, frame_latency, present_mode};
     use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
 
     #[test]
-    fn whole_frames_first_with_vsync_off() {
+    fn frames_go_out_as_soon_as_drawn_with_vsync_off() {
         assert_eq!(
             present_mode(&[Fifo, Immediate, Mailbox], false, false),
-            Mailbox
-        );
-        assert_eq!(present_mode(&[Fifo, Immediate], false, false), Immediate);
-        assert_eq!(present_mode(&[Fifo], false, false), Fifo);
-        assert_eq!(present_mode(&[Fifo, Immediate, Mailbox], true, false), Fifo);
-        // MCRS_PRESENT=immediate.
-        assert_eq!(
-            present_mode(&[Fifo, Immediate, Mailbox], false, true),
             Immediate
         );
-        assert_eq!(present_mode(&[Fifo, Mailbox], false, true), Mailbox);
+        assert_eq!(present_mode(&[Fifo, Mailbox], false, false), Mailbox);
+        assert_eq!(present_mode(&[Fifo], false, false), Fifo);
+        assert_eq!(present_mode(&[Fifo, Immediate, Mailbox], true, false), Fifo);
+        // Whole frames, for a recorder.
+        assert_eq!(
+            present_mode(&[Fifo, Immediate, Mailbox], false, true),
+            Mailbox
+        );
+        assert_eq!(present_mode(&[Fifo, Immediate], false, true), Immediate);
         assert_eq!(present_mode(&[Fifo, Immediate, Mailbox], true, true), Fifo);
+    }
+
+    #[test]
+    fn vsync_queues_one_frame_ahead_of_the_display() {
+        assert_eq!(frame_latency(true), 1);
+        assert_eq!(frame_latency(false), 2);
+    }
+
+    #[test]
+    fn the_frames_beyond_those_kept_are_waited_for_newest_first() {
+        let mut f = InFlight::default();
+        assert_eq!(f.beyond(1), None);
+        f.push(1);
+        assert_eq!(f.beyond(1), None);
+        f.push(2);
+        f.push(3);
+        // Waiting for 2 waits for 1 too: the GPU finishes them in order.
+        assert_eq!(f.beyond(1), Some(2));
+        assert_eq!(f.beyond(1), None);
+        assert_eq!(f.beyond(0), Some(3));
+        assert_eq!(f.beyond(0), None);
+    }
+
+    #[test]
+    fn only_the_last_frames_are_remembered() {
+        let mut f = InFlight::default();
+        for i in 0..20 {
+            f.push(i);
+        }
+        assert_eq!(f.len(), InFlight::<u32>::CAP);
+        assert_eq!(f.beyond(0), Some(19));
     }
 }

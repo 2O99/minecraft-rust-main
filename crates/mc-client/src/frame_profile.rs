@@ -44,6 +44,9 @@ pub enum Span {
     Present,
     /// Waiting for the next image to draw into.
     Acquire,
+    /// Waiting for the GPU to finish the frames before the last
+    /// (`Renderer::wait_for_gpu`).
+    Gpu,
     /// Between one frame and the next: the window's messages handled by
     /// the event loop.
     Pump,
@@ -60,7 +63,7 @@ pub enum Span {
     Recentre,
 }
 
-const SPANS: usize = 21;
+const SPANS: usize = 22;
 
 const NAMES: [&str; SPANS] = [
     "frame",
@@ -78,6 +81,7 @@ const NAMES: [&str; SPANS] = [
     "submit",
     "present",
     "acquire",
+    "gpu",
     "pump",
     "input",
     "msg",

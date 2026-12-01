@@ -68,6 +68,7 @@ pub const DEFAULT_COLOR: &str = "Default color";
 pub const SHOW_BOTTOM_SKY_LAYER: &str = "Show Bottom Sky Layer";
 pub const BORDERLESS_FULLSCREEN: &str = "Borderless Fullscreen";
 pub const UNFULLSCREEN_WHEN_UNFOCUSED: &str = "Unfullscreen when Unfocused";
+pub const WHOLE_FRAMES: &str = "Whole Frames for Recording";
 
 /// `CBDebugOutput.uuids`: the accounts that see the debug settings.
 pub const DEBUG_UUIDS: [&str; 4] = [
@@ -287,6 +288,9 @@ pub fn settings() -> Settings {
     add(Setting::new(RAW_MOUSE_INPUT, false).desc(
         "Turn the camera with the mouse's own movement, without Windows' pointer speed or \"Enhance pointer precision\". Applies the next time the mouse is grabbed.",
     ));
+    add(Setting::new(WHOLE_FRAMES, false).desc(
+        "With VSync off, only whole frames reach the screen, so a screen recorder never catches a torn one. Off, each frame is shown as soon as it is drawn.",
+    ));
     add(Setting::label("Hud Editor Settings"));
     add(Setting::choice(MOD_LIST, "Normal", &["Normal", "Compact"]).level(Level::Advanced));
     add(Setting::new(DARK_MODE, false).desc("Switch between light and dark mode."));
@@ -438,8 +442,8 @@ mod tests {
             .map(|x| x.name.as_str())
             .collect();
         // CheatBreaker's and the newer FPS Boost's four.
-        // and the port's Raw Mouse Input.
-        assert_eq!(names.len(), 84);
+        // and the port's Raw Mouse Input and Whole Frames for Recording.
+        assert_eq!(names.len(), 85);
         assert_eq!(names[0], SHOW_DEBUG_OUTPUT);
         assert_eq!(names[names.len() - 1], "Emote Radial color");
         assert_eq!(s.int(MAIN_MENU_FPS), 90);

@@ -3512,8 +3512,9 @@ impl App {
         self.resized(size.width, size.height);
         // Display.setVSyncEnabled(gameSettings.enableVsync).
         let vsync = self.settings.vsync;
+        let whole_frames = self.cb.global.bool(mc_client::cb::global::WHOLE_FRAMES);
         if let Some(r) = self.renderer.as_mut() {
-            r.set_vsync(vsync);
+            r.set_vsync(vsync, whole_frames);
         }
         println!(
             "display: {} {}x{}",
@@ -4144,13 +4145,20 @@ impl App {
         {
             self.resized(size.width, size.height);
         }
+        let whole_frames = self.cb.global.bool(mc_client::cb::global::WHOLE_FRAMES);
         let renderer = self.renderer.as_mut().ok_or("no renderer")?;
         // Display.setVSyncEnabled when the option changes.
-        renderer.set_vsync(vsync);
+        renderer.set_vsync(vsync, whole_frames);
         renderer.set_motion_blur(blur.is_some());
         let mut frame = if capture {
             renderer.begin_capture()
         } else {
+            // The input this frame is drawn from is at most a frame older
+            // than the one the GPU is on (none with VSync).
+            {
+                let _t = mc_client::frame_profile::start(mc_client::frame_profile::Span::Gpu);
+                renderer.wait_for_gpu(if vsync { 0 } else { 1 });
+            }
             let _t = mc_client::frame_profile::start(mc_client::frame_profile::Span::Acquire);
             renderer.begin_frame().map_err(|e| e.to_string())?
         };
@@ -4706,6 +4714,7 @@ impl ApplicationHandler for App {
             size.width.max(1),
             size.height.max(1),
             self.settings.vsync,
+            self.cb.global.bool(mc_client::cb::global::WHOLE_FRAMES),
         ))
         .expect("failed to initialise the renderer");
         println!(
