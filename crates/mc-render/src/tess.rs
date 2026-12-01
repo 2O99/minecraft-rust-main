@@ -627,6 +627,35 @@ impl Tess {
         }
     }
 
+    /// The quads of `range` (vertices recorded earlier) once more, in the
+    /// current state, texture and colour, as they came out: their positions,
+    /// texture coordinates and fog. Returns where the copies start, for
+    /// [`Self::vertices`] edits such as a texture matrix.
+    ///
+    /// For a second pass over the same geometry (the enchantment glint over
+    /// a model), which `GL_EQUAL` needs in the very same positions: the
+    /// copies are those, without working them out again. Only without
+    /// lighting, whose colour would depend on each quad's normal, and while
+    /// no quad normals are kept; `None` otherwise, for the caller to draw
+    /// the geometry again.
+    pub fn replay_quads(&mut self, range: std::ops::Range<usize>) -> Option<usize> {
+        if self.lighting.is_some()
+            || self.quad_normals.is_some()
+            || range.end > self.vertices.len()
+            || range.start > range.end
+        {
+            return None;
+        }
+        let start = self.vertices.len();
+        let c = pack(self.shade(self.color));
+        self.begin((range.end - range.start) as u32);
+        self.vertices.extend_from_within(range);
+        for v in &mut self.vertices[start..] {
+            v.color = c;
+        }
+        Some(start)
+    }
+
     /// One quad with a colour per vertex, each multiplied by the current
     /// colour (`Tessellator.setColorRGBA_F` between vertices).
     pub fn quad_colored(&mut self, p: [Vec3; 4], uv: [[f32; 2]; 4], colors: [[f32; 4]; 4]) {
@@ -1122,6 +1151,47 @@ impl TessRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replayed_quads_are_the_quads_drawn_again() {
+        let quads = |t: &mut Tess| {
+            for k in 0..3 {
+                let z = k as f32 * 0.25;
+                t.set_normal(0.0, 0.3, 1.0);
+                t.quad(
+                    [
+                        Vec3::new(0.0, 0.0, z),
+                        Vec3::new(1.0, 0.0, z),
+                        Vec3::new(1.0, 1.0, z),
+                        Vec3::new(0.0, 1.0, z),
+                    ],
+                    [[0.0, 0.5], [0.5, 0.5], [0.5, 0.0], [0.0, 0.0]],
+                );
+            }
+        };
+        let mut drawn = Tess::new(64, 64);
+        drawn.translate(0.5, -2.0, -9.0);
+        drawn.rotate(30.0, 0.0, 1.0, 0.0);
+        let mut again = drawn.clone();
+        // The first pass lit, the second not, in another colour.
+        drawn.enable_standard_item_lighting();
+        quads(&mut drawn);
+        drawn.disable_lighting();
+        drawn.set_color(0.5, 0.25, 0.8, 1.0);
+        let replayed = drawn.replay_quads(0..drawn.vertices.len()).unwrap();
+        again.enable_standard_item_lighting();
+        quads(&mut again);
+        again.disable_lighting();
+        again.set_color(0.5, 0.25, 0.8, 1.0);
+        let start = again.vertices.len();
+        quads(&mut again);
+        assert_eq!(replayed, start);
+        assert_eq!(drawn.vertices, again.vertices);
+        assert_eq!(drawn.commands.len(), again.commands.len());
+        // Lit, the colours would differ quad by quad: drawn again instead.
+        drawn.enable_standard_item_lighting();
+        assert_eq!(drawn.replay_quads(0..6), None);
+    }
 
     #[test]
     fn tess_vertex_is_32_bytes() {

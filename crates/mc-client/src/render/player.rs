@@ -456,11 +456,13 @@ pub fn armor_glint_matrix(layer: usize, age: f32) -> glam::Mat4 {
 /// The enchantment glint over an armor model (`RendererLivingEntity.
 /// doRender`, through CheatBreaker's Enchantment Glint mod): the model
 /// twice more under the glint's texture matrices, with `GL_EQUAL` depth and
-/// no depth writes.
+/// no depth writes. The model's quads just drawn (`drawn`, its vertices)
+/// are copied rather than worked out again, where [`Tess::replay_quads`]
+/// can.
 fn render_armor_glint(
     t: &mut Tess,
     rc: &mut RenderCtx,
-    model: &ModelBiped,
+    (model, drawn): (&ModelBiped, std::ops::Range<usize>),
     scale: f32,
     tint: [f32; 3],
     age: f32,
@@ -468,8 +470,14 @@ fn render_armor_glint(
     let saved = super::items::begin_glint(t, rc, tint);
     t.state.depth_write = false;
     for layer in 0..2 {
-        let start = t.vertices.len();
-        model.render_parts(t, scale);
+        let start = match t.replay_quads(drawn.clone()) {
+            Some(start) => start,
+            None => {
+                let start = t.vertices.len();
+                model.render_parts(t, scale);
+                start
+            }
+        };
         super::items::transform_uv(t, start, armor_glint_matrix(layer, age));
     }
     saved.restore(t);
@@ -939,7 +947,9 @@ pub fn render_model(
         pose_model(&mut m);
         t.bind(texture);
         t.set_color(color[0], color[1], color[2], 1.0);
+        let start = t.vertices.len();
         m.render_parts(t, scale);
+        let drawn = start..t.vertices.len();
         if let Some(overlay) = overlay {
             t.bind(overlay);
             t.set_color(1.0, 1.0, 1.0, 1.0);
@@ -950,7 +960,7 @@ pub fn render_model(
             .as_ref()
             .is_some_and(mc_item::enchantment::is_enchanted);
         if let (true, Some(tint)) = (enchanted, rc.glint.armor()) {
-            render_armor_glint(t, rc, &m, scale, tint, p.age);
+            render_armor_glint(t, rc, (&m, drawn), scale, tint, p.age);
         }
         armor.push(m);
     }
