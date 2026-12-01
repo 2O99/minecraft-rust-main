@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 /// What a recorded stretch of time was spent on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Span {
-    /// A whole frame, from one `RedrawRequested` to the next.
+    /// A whole frame: the ticks due, the drawing and the present.
     Frame,
     /// One `runTick`.
     Tick,
@@ -44,13 +44,46 @@ pub enum Span {
     Present,
     /// Waiting for the next image to draw into.
     Acquire,
+    /// Between one frame and the next: the window's messages handled by
+    /// the event loop.
+    Pump,
+    /// The game's handling of one window or device event (inside `Pump`).
+    Input,
+    /// One message off the window's queue other than the mouse's, handed
+    /// to the window (Windows; inside `Pump`).
+    Message,
+    /// One `WM_INPUT`: a raw report of the mouse or keyboard (Windows).
+    RawInput,
+    /// One `WM_MOUSEMOVE` (Windows).
+    MouseMove,
+    /// Putting the grabbed cursor back in the middle (`SetCursorPos`).
+    Recentre,
 }
 
-const SPANS: usize = 15;
+const SPANS: usize = 21;
 
 const NAMES: [&str; SPANS] = [
-    "frame", "tick", "stream", "populate", "read", "save", "meshq", "mesh", "upload", "world",
-    "scene", "gui", "submit", "present", "acquire",
+    "frame",
+    "tick",
+    "stream",
+    "populate",
+    "read",
+    "save",
+    "meshq",
+    "mesh",
+    "upload",
+    "world",
+    "scene",
+    "gui",
+    "submit",
+    "present",
+    "acquire",
+    "pump",
+    "input",
+    "msg",
+    "wm_input",
+    "wm_mousemove",
+    "recentre",
 ];
 
 static ON: AtomicBool = AtomicBool::new(false);
