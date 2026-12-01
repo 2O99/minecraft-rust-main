@@ -10,9 +10,11 @@ use crate::gui::items::{NORMALS, face, flat_block_icon, item_boxes, item_passes,
 use glam::{Mat4, Vec3, Vec4};
 use mc_core::JavaRandom;
 use mc_item::{ItemDef, ItemStack, tool, tooltip};
+use mc_render::tess::AlphaTest;
 use mc_render::textures::{Tint, block_icon, tint_for};
 use mc_render::{BlockDef, ModelChest, Tess, TessBlend, TessState, TextureId};
 use std::f32::consts::PI;
+use std::sync::Arc;
 
 /// An `IIcon` bound to its texture, with the colour of its render pass
 /// (`Item.getColorFromItemStack`).
@@ -148,6 +150,208 @@ pub fn damage_icon(rc: &mut RenderCtx, item: &'static ItemDef, damage: i32) -> O
     }
 }
 
+/// Which texels of an item texture can be seen (alpha above 0): for each
+/// square frame of it, from the top down, the first and last row holding
+/// one in each column, then the first and last column in each row.
+///
+/// A slab's edge slice shows one column (or row) of texels along its whole
+/// length, and every texel without alpha is discarded by the alpha test:
+/// of a sword's, most is. With these the slab leaves out the slices of
+/// empty columns and rows and draws the others only as long as their
+/// texels, which draws the same pixels with far fewer fragments (a 128x
+/// pack's sword has 512 slices, each as long as the item).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpaqueSpans {
+    size: u32,
+    /// `2 · size` entries a frame: the columns', then the rows'.
+    spans: Vec<Option<(u16, u16)>>,
+}
+
+impl OpaqueSpans {
+    /// The spans of an RGBA image of `width × height`; `None` unless it is
+    /// a strip of square frames.
+    pub fn new(width: u32, height: u32, rgba: &[u8]) -> Option<Self> {
+        let n = width as usize;
+        if width == 0
+            || width > u16::MAX as u32
+            || !height.is_multiple_of(width)
+            || rgba.len() != n * height as usize * 4
+        {
+            return None;
+        }
+        let frames = (height / width) as usize;
+        let mut spans = vec![None; frames * 2 * n];
+        let grow = |s: &mut Option<(u16, u16)>, at: usize| {
+            let at = at as u16;
+            *s = Some(s.map_or((at, at), |(a, b)| (a.min(at), b.max(at))));
+        };
+        for (y, row) in rgba.chunks_exact(n * 4).enumerate() {
+            let (frame, r) = (y / n, y % n);
+            let base = frame * 2 * n;
+            for (c, px) in row.chunks_exact(4).enumerate() {
+                if px[3] != 0 {
+                    grow(&mut spans[base + c], r);
+                    grow(&mut spans[base + n + r], c);
+                }
+            }
+        }
+        Some(OpaqueSpans { size: width, spans })
+    }
+
+    /// The frames of the strip.
+    pub fn frames(&self) -> usize {
+        self.spans.len() / (2 * self.size as usize)
+    }
+
+    /// The frame of an icon with `uv` (`[u0, v0, u1, v1]` over the whole
+    /// strip), as the slab drawn from it with those corners has it, for a
+    /// slab of `size` texels: `None` when the icon is not one of the
+    /// strip's frames.
+    fn on_slab(&self, uv: [f32; 4], size: (u32, u32)) -> Option<SlabSpans<'_>> {
+        let n = self.size;
+        if size != (n, n) {
+            return None;
+        }
+        let frames = self.frames();
+        let top = uv[1].min(uv[3]) * frames as f32;
+        let frame = top.round();
+        if (top - frame).abs() > 1e-3 || frame < 0.0 || frame as usize >= frames {
+            return None;
+        }
+        let at = frame as usize * 2 * n as usize;
+        Some(SlabSpans {
+            frame: &self.spans[at..at + 2 * n as usize],
+            size: n,
+            // The slab's x runs from the corners' first u, its y up from
+            // their second v.
+            flip_x: uv[0] > uv[2],
+            flip_y: uv[3] > uv[1],
+        })
+    }
+}
+
+/// One frame of an [`OpaqueSpans`] as a slab has it: its columns along x
+/// and its rows along y, both from 0.
+#[derive(Debug, Clone, Copy)]
+struct SlabSpans<'a> {
+    frame: &'a [Option<(u16, u16)>],
+    size: u32,
+    /// The slab's x runs against the texture's columns (it is mirrored).
+    flip_x: bool,
+    /// The slab's y runs against the texture's rows (from the bottom up).
+    flip_y: bool,
+}
+
+impl SlabSpans<'_> {
+    fn flip(&self, flip: bool, (a, b): (u16, u16)) -> (u32, u32) {
+        let (a, b) = (u32::from(a), u32::from(b));
+        if flip {
+            (self.size - 1 - b, self.size - 1 - a)
+        } else {
+            (a, b)
+        }
+    }
+
+    /// The rows of slab column `x` with a texel seen.
+    fn rows(&self, x: u32) -> Option<(u32, u32)> {
+        let c = if self.flip_x { self.size - 1 - x } else { x };
+        let span = (*self.frame.get(c as usize)?)?;
+        Some(self.flip(self.flip_y, span))
+    }
+
+    /// The columns of slab row `y` with a texel seen.
+    fn columns(&self, y: u32) -> Option<(u32, u32)> {
+        let r = if self.flip_y { self.size - 1 - y } else { y };
+        let span = (*self.frame.get((self.size + r) as usize)?)?;
+        Some(self.flip(self.flip_x, span))
+    }
+}
+
+/// Which way an edge slice of a slab faces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// −X: the slices across, on the near side of their column.
+    Left,
+    /// +X
+    Right,
+    /// +Y: the slices down, on the far side of their row.
+    Top,
+    /// −Y
+    Bottom,
+}
+
+/// A slab drawn from an icon's [`SlabSpans`] with `slices` edge slices
+/// (across, down): for each of its slices, how far along it the texels are
+/// seen. The glint over it asks the same of the slices in the planes it
+/// draws in, so that its quads are the slab's own, as `GL_EQUAL` needs.
+#[derive(Debug, Clone, Copy)]
+pub struct SlabTrim<'a> {
+    spans: SlabSpans<'a>,
+    slices: (u32, u32),
+}
+
+impl SlabTrim<'_> {
+    /// How far along the slab's edge slice of `edge` in `plane` (x for
+    /// the slices across, y for those down) its texels reach, as `(from,
+    /// to)` in the unit square: `None` where the slab has no slice, or one
+    /// that shows nothing.
+    fn extent(&self, edge: Edge, plane: f32) -> Option<(f32, f32)> {
+        let count = match edge {
+            Edge::Left | Edge::Right => self.slices.0,
+            Edge::Top | Edge::Bottom => self.slices.1,
+        };
+        if count == 0 {
+            return None;
+        }
+        // The slice, found from its plane as `sliced_in_2d` places it.
+        let near = (plane * count as f32).round() as i64;
+        let i = match edge {
+            Edge::Left | Edge::Bottom => near,
+            Edge::Right | Edge::Top => near - 1,
+        };
+        if !(0..i64::from(count)).contains(&i) {
+            return None;
+        }
+        let f = i as f32 / count as f32;
+        let at = match edge {
+            Edge::Left | Edge::Bottom => f,
+            Edge::Right | Edge::Top => f + 1.0 / count as f32,
+        };
+        if at != plane {
+            return None;
+        }
+        // The column (row) it shows: the one its texture coordinate is in.
+        let n = u64::from(self.spans.size);
+        let texel = ((2 * i as u64 * n + u64::from(count)) / (2 * u64::from(count))) as u32;
+        let (lo, hi) = match edge {
+            Edge::Left | Edge::Right => self.spans.rows(texel)?,
+            Edge::Top | Edge::Bottom => self.spans.columns(texel)?,
+        };
+        // Half a texel past the texels seen, clear texels the alpha test
+        // drops: a pixel on the edge of a texel seen is still drawn as it
+        // was, its texture coordinate deciding as before rather than the
+        // cut edge.
+        let n = n as f32;
+        let from = (lo as f32 - 0.5).max(0.0);
+        let to = ((hi + 1) as f32 + 0.5).min(n);
+        Some((from / n, to / n))
+    }
+}
+
+/// The texels seen of an icon drawn as a slab in `t`'s state, when the
+/// alpha test leaves out the rest (it is on) and they are known.
+fn slab_spans<'a>(
+    t: &Tess,
+    spans: Option<&'a OpaqueSpans>,
+    uv: [f32; 4],
+    size: (u32, u32),
+) -> Option<SlabSpans<'a>> {
+    if t.state.alpha_test == AlphaTest::Off {
+        return None;
+    }
+    spans?.on_slab(uv, size)
+}
+
 /// `ItemRenderer.renderItemIn2D(tess, maxU, minV, minU, maxV, width,
 /// height, thickness)`: a sprite extruded to a slab one pixel thick.
 #[allow(clippy::too_many_arguments)]
@@ -161,26 +365,36 @@ pub fn render_item_in_2d(
     height: u32,
     thickness: f32,
 ) {
-    item_in_2d(t, [u1, v1, u2, v2], (width, height), thickness, |_| true);
+    item_in_2d(
+        t,
+        [u1, v1, u2, v2],
+        (width, height),
+        thickness,
+        |_| true,
+        None,
+    );
 }
 
 /// [`render_item_in_2d`] for `stack`: a potion of a high resolution pack
 /// (512x and up), whose bottle would take thousands of edge slices a frame,
 /// gets at most [`POTION_SLICES`] of them, spread out; everything else
-/// keeps one per texel.
-#[allow(clippy::too_many_arguments)]
-fn stack_in_2d(
+/// keeps one per texel. With the icon's texels seen (`spans`), the edge
+/// slices are cut to them ([`OpaqueSpans`]); what was cut is returned, for
+/// the glint over it.
+fn stack_in_2d<'a>(
     t: &mut Tess,
     stack: &ItemStack,
     [u1, v1, u2, v2]: [f32; 4],
     (width, height): (u32, u32),
     thickness: f32,
-) {
+    spans: Option<SlabSpans<'a>>,
+) -> Option<SlabTrim<'a>> {
     let slices = if stack.item.id == POTION {
         (width.min(POTION_SLICES), height.min(POTION_SLICES))
     } else {
         (width, height)
     };
+    let trim = spans.map(|spans| SlabTrim { spans, slices });
     sliced_in_2d(
         t,
         [u1, v1, u2, v2],
@@ -188,7 +402,9 @@ fn stack_in_2d(
         (width, height),
         thickness,
         |_| true,
+        trim.as_ref(),
     );
+    trim
 }
 
 /// `Items.potionitem`.
@@ -199,19 +415,22 @@ const POTION: u16 = 373;
 const POTION_SLICES: u32 = 64;
 
 /// [`render_item_in_2d`], leaving out the edge slices whose plane (their
-/// x or y in the unit square) `keep` turns down.
+/// x or y in the unit square) `keep` turns down, and cutting the others as
+/// `trim` has the slab's slices in the same planes.
 fn item_in_2d(
     t: &mut Tess,
     uv: [f32; 4],
     size: (u32, u32),
     thickness: f32,
     keep: impl Fn(f32) -> bool,
+    trim: Option<&SlabTrim>,
 ) {
-    sliced_in_2d(t, uv, size, size, thickness, keep);
+    sliced_in_2d(t, uv, size, size, thickness, keep, trim);
 }
 
 /// [`item_in_2d`] with `(width, height)` edge slices over an icon of
 /// `texels`: each slice shows the texels beside its plane.
+#[allow(clippy::too_many_arguments)]
 fn sliced_in_2d(
     t: &mut Tess,
     [u1, v1, u2, v2]: [f32; 4],
@@ -219,6 +438,7 @@ fn sliced_in_2d(
     texels: (u32, u32),
     thickness: f32,
     keep: impl Fn(f32) -> bool,
+    trim: Option<&SlabTrim>,
 ) {
     let z = -thickness;
     let v = Vec3::new;
@@ -245,16 +465,45 @@ fn sliced_in_2d(
     // Half a texel, so each edge slice shows the texels beside its plane.
     let half_u = 0.5 * (u1 - u2) / texels.0.max(1) as f32;
     let half_v = 0.5 * (v2 - v1) / texels.1.max(1) as f32;
+    // How far along each slice is drawn: all of it, or the part `trim`
+    // has texels seen in. The texture coordinates of a cut end are where
+    // the whole slice has them at that point.
+    let extent = |edge: Edge, plane: f32| match trim {
+        None => Some((0.0, 1.0)),
+        Some(trim) => trim.extent(edge, plane),
+    };
+    let u_at = |x: f32| {
+        if x == 0.0 {
+            u1
+        } else if x == 1.0 {
+            u2
+        } else {
+            u1 + (u2 - u1) * x
+        }
+    };
+    let v_at = |y: f32| {
+        if y == 0.0 {
+            v2
+        } else if y == 1.0 {
+            v1
+        } else {
+            v2 + (v1 - v2) * y
+        }
+    };
     t.set_normal(-1.0, 0.0, 0.0);
     for i in 0..width {
         let f = i as f32 / width as f32;
         if !keep(f) {
             continue;
         }
+        let Some((a, b)) = extent(Edge::Left, f) else {
+            continue;
+        };
         let u = u1 + (u2 - u1) * f - half_u;
+        let (va, vb) = (v_at(a), v_at(b));
         t.quad(
-            [v(f, 0.0, z), v(f, 0.0, 0.0), v(f, 1.0, 0.0), v(f, 1.0, z)],
-            [[u, v2], [u, v2], [u, v1], [u, v1]],
+            [v(f, a, z), v(f, a, 0.0), v(f, b, 0.0), v(f, b, z)],
+            [[u, va], [u, va], [u, vb], [u, vb]],
         );
     }
     t.set_normal(1.0, 0.0, 0.0);
@@ -265,9 +514,13 @@ fn sliced_in_2d(
         if !keep(x) {
             continue;
         }
+        let Some((a, b)) = extent(Edge::Right, x) else {
+            continue;
+        };
+        let (va, vb) = (v_at(a), v_at(b));
         t.quad(
-            [v(x, 1.0, z), v(x, 1.0, 0.0), v(x, 0.0, 0.0), v(x, 0.0, z)],
-            [[u, v1], [u, v1], [u, v2], [u, v2]],
+            [v(x, b, z), v(x, b, 0.0), v(x, a, 0.0), v(x, a, z)],
+            [[u, vb], [u, vb], [u, va], [u, va]],
         );
     }
     t.set_normal(0.0, 1.0, 0.0);
@@ -278,9 +531,13 @@ fn sliced_in_2d(
         if !keep(y) {
             continue;
         }
+        let Some((a, b)) = extent(Edge::Top, y) else {
+            continue;
+        };
+        let (ua, ub) = (u_at(a), u_at(b));
         t.quad(
-            [v(0.0, y, 0.0), v(1.0, y, 0.0), v(1.0, y, z), v(0.0, y, z)],
-            [[u1, vv], [u2, vv], [u2, vv], [u1, vv]],
+            [v(a, y, 0.0), v(b, y, 0.0), v(b, y, z), v(a, y, z)],
+            [[ua, vv], [ub, vv], [ub, vv], [ua, vv]],
         );
     }
     t.set_normal(0.0, -1.0, 0.0);
@@ -289,10 +546,14 @@ fn sliced_in_2d(
         if !keep(f) {
             continue;
         }
+        let Some((a, b)) = extent(Edge::Bottom, f) else {
+            continue;
+        };
         let vv = v2 + (v1 - v2) * f - half_v;
+        let (ua, ub) = (u_at(a), u_at(b));
         t.quad(
-            [v(1.0, f, 0.0), v(0.0, f, 0.0), v(0.0, f, z), v(1.0, f, z)],
-            [[u2, vv], [u1, vv], [u1, vv], [u2, vv]],
+            [v(b, f, 0.0), v(a, f, 0.0), v(a, f, z), v(b, f, z)],
+            [[ub, vv], [ua, vv], [ua, vv], [ub, vv]],
         );
     }
 }
@@ -366,6 +627,9 @@ impl GlintSaved {
 /// under their texture matrices. Of the slices only those in a plane of
 /// the icon's own can pass `GL_EQUAL` (`renderDroppedItem` asks for 255),
 /// so only those are drawn.
+///
+/// Over a slab whose slices were cut to its texels (`trim`), the slices in
+/// the same planes are cut alike.
 fn render_glint_2d(
     t: &mut Tess,
     rc: &mut RenderCtx,
@@ -373,14 +637,20 @@ fn render_glint_2d(
     slices: u32,
     thickness: f32,
     size: u32,
+    trim: Option<&SlabTrim>,
 ) {
     let saved = begin_glint(t, rc, tint);
     let texels = size.max(1) as f32;
     for layer in 0..2 {
         let start = t.vertices.len();
-        item_in_2d(t, [0.0, 0.0, 1.0, 1.0], (slices, slices), thickness, |p| {
-            (p * texels).fract() == 0.0
-        });
+        item_in_2d(
+            t,
+            [0.0, 0.0, 1.0, 1.0],
+            (slices, slices),
+            thickness,
+            |p| (p * texels).fract() == 0.0,
+            trim,
+        );
         transform_uv(t, start, item_glint_matrix(layer, rc.now_ms));
     }
     saved.restore(t);
@@ -494,9 +764,12 @@ pub fn render_item(t: &mut Tess, rc: &mut RenderCtx, stack: &ItemStack, holder: 
         t.rotate(335.0, 0.0, 0.0, 1.0);
         t.translate(-0.9375, -0.0625, 0.0);
         let [u0, v0, u1, v1] = icon.uv;
-        stack_in_2d(t, stack, [u1, v0, u0, v1], icon.size, 0.0625);
+        let uv = [u1, v0, u0, v1];
+        let spans = rc.textures.opaque_spans(icon.texture);
+        let spans = slab_spans(t, spans.as_deref(), uv, icon.size);
+        let trim = stack_in_2d(t, stack, uv, icon.size, 0.0625, spans);
         if let (0, Some(tint)) = (pass, glint) {
-            render_glint_2d(t, rc, tint, 16, 0.0625, icon.size.0);
+            render_glint_2d(t, rc, tint, 16, 0.0625, icon.size.0, trim.as_ref());
         }
         t.pop();
     }
@@ -583,13 +856,16 @@ pub fn render_item_entity(
                     _ => 4,
                 };
                 t.translate(-0.5, -0.25, -((thick + gap) * layers as f32 / 2.0));
+                let uv = [u1, v0, u0, v1];
+                let spans: Option<Arc<OpaqueSpans>> = rc.textures.opaque_spans(icon.texture);
                 for _ in 0..layers {
                     t.translate(0.0, 0.0, thick + gap);
                     t.bind(icon.texture);
                     t.set_color(c[0], c[1], c[2], 1.0);
-                    stack_in_2d(t, stack, [u1, v0, u0, v1], icon.size, thick);
+                    let cut = slab_spans(t, spans.as_deref(), uv, icon.size);
+                    let trim = stack_in_2d(t, stack, uv, icon.size, thick, cut);
                     if let Some(tint) = glint {
-                        render_glint_2d(t, rc, tint, 255, thick, icon.size.0);
+                        render_glint_2d(t, rc, tint, 255, thick, icon.size.0, trim.as_ref());
                     }
                 }
             } else {
@@ -684,11 +960,25 @@ mod tests {
         let item = |id| mc_item::item_by_id(id).unwrap();
         let mut t = Tess::new(64, 64);
         let potion = ItemStack::new(item(POTION), 1, 0);
-        stack_in_2d(&mut t, &potion, [1.0, 0.0, 0.0, 1.0], (512, 512), 0.0625);
+        stack_in_2d(
+            &mut t,
+            &potion,
+            [1.0, 0.0, 0.0, 1.0],
+            (512, 512),
+            0.0625,
+            None,
+        );
         assert_eq!(t.vertices.len(), (2 + POTION_SLICES as usize * 4) * 6);
         let mut t = Tess::new(64, 64);
         let sword = ItemStack::new(item(276), 1, 0);
-        stack_in_2d(&mut t, &sword, [1.0, 0.0, 0.0, 1.0], (512, 512), 0.0625);
+        stack_in_2d(
+            &mut t,
+            &sword,
+            [1.0, 0.0, 0.0, 1.0],
+            (512, 512),
+            0.0625,
+            None,
+        );
         assert_eq!(t.vertices.len(), (2 + 512 * 4) * 6);
     }
 
@@ -698,12 +988,194 @@ mod tests {
         // renderDroppedItem's 255 slices: only the outermost ones lie in a
         // plane of a 16-texel icon.
         let mut dropped = Tess::new(64, 64);
-        item_in_2d(&mut dropped, [0.0, 0.0, 1.0, 1.0], (255, 255), 0.0625, icon);
+        item_in_2d(
+            &mut dropped,
+            [0.0, 0.0, 1.0, 1.0],
+            (255, 255),
+            0.0625,
+            icon,
+            None,
+        );
         assert_eq!(dropped.vertices.len(), (2 + 4) * 6);
         // ItemRendererOF's 16: all of them.
         let mut held = Tess::new(64, 64);
-        item_in_2d(&mut held, [0.0, 0.0, 1.0, 1.0], (16, 16), 0.0625, icon);
+        item_in_2d(
+            &mut held,
+            [0.0, 0.0, 1.0, 1.0],
+            (16, 16),
+            0.0625,
+            icon,
+            None,
+        );
         assert_eq!(held.vertices.len(), (2 + 16 * 4) * 6);
+    }
+
+    /// A 16x icon's RGBA: a diagonal line of texels from the bottom left
+    /// to the top right (a sword's blade), the rest clear.
+    fn diagonal_icon() -> Vec<u8> {
+        let mut rgba = vec![0u8; 16 * 16 * 4];
+        for i in 0..16 {
+            let (col, row) = (i, 15 - i);
+            rgba[(row * 16 + col) * 4..][..4].copy_from_slice(&[200, 200, 200, 255]);
+        }
+        rgba
+    }
+
+    #[test]
+    fn opaque_spans_hold_each_frames_columns_and_rows() {
+        // Two 4x4 frames: the first with texels at (col 1, rows 0..=2) and
+        // (col 3, row 2); the second empty but for (col 0, row 3).
+        let mut rgba = vec![0u8; 4 * 8 * 4];
+        let mut set = |c: usize, r: usize| rgba[(r * 4 + c) * 4 + 3] = 1;
+        for r in 0..=2 {
+            set(1, r);
+        }
+        set(3, 2);
+        set(0, 7);
+        let s = OpaqueSpans::new(4, 8, &rgba).unwrap();
+        assert_eq!(s.frames(), 2);
+        let f0 = &s.spans[..8];
+        assert_eq!(f0[..4], [None, Some((0, 2)), None, Some((2, 2))]);
+        assert_eq!(f0[4..], [Some((1, 1)), Some((1, 1)), Some((1, 3)), None]);
+        let f1 = &s.spans[8..];
+        assert_eq!(f1[..4], [Some((3, 3)), None, None, None]);
+        assert_eq!(f1[4..], [None, None, None, Some((0, 0))]);
+        // Not a strip of square frames.
+        assert_eq!(OpaqueSpans::new(4, 6, &[0; 4 * 6 * 4]), None);
+        // The second frame of the strip, as a mirrored slab has it.
+        let slab = s.on_slab([1.0, 0.5, 0.0, 1.0], (4, 4)).unwrap();
+        // Slab column 3 is the texture's column 0; its row 3 is the
+        // texture's top row: the texel is in slab row 0.
+        assert_eq!(slab.rows(3), Some((0, 0)));
+        assert_eq!(slab.columns(0), Some((3, 3)));
+        assert_eq!(slab.rows(0), None);
+    }
+
+    #[test]
+    fn a_full_icon_is_drawn_as_before() {
+        let rgba = vec![255u8; 16 * 16 * 4];
+        let spans = OpaqueSpans::new(16, 16, &rgba).unwrap();
+        let uv = [1.0, 0.0, 0.0, 1.0];
+        let mut whole = Tess::new(64, 64);
+        sliced_in_2d(&mut whole, uv, (16, 16), (16, 16), 0.0625, |_| true, None);
+        let mut cut = Tess::new(64, 64);
+        let trim = SlabTrim {
+            spans: spans.on_slab(uv, (16, 16)).unwrap(),
+            slices: (16, 16),
+        };
+        sliced_in_2d(
+            &mut cut,
+            uv,
+            (16, 16),
+            (16, 16),
+            0.0625,
+            |_| true,
+            Some(&trim),
+        );
+        assert_eq!(whole.vertices, cut.vertices);
+    }
+
+    #[test]
+    fn a_sword_keeps_its_texels_in_fewer_and_shorter_slices() {
+        let spans = OpaqueSpans::new(16, 16, &diagonal_icon()).unwrap();
+        let uv = [1.0, 0.0, 0.0, 1.0];
+        let trim = SlabTrim {
+            spans: spans.on_slab(uv, (16, 16)).unwrap(),
+            slices: (16, 16),
+        };
+        let mut t = Tess::new(64, 64);
+        sliced_in_2d(
+            &mut t,
+            uv,
+            (16, 16),
+            (16, 16),
+            0.0625,
+            |_| true,
+            Some(&trim),
+        );
+        // Every column and row holds one texel: all 64 slices, each one
+        // texel long.
+        assert_eq!(t.vertices.len(), (2 + 64) * 6);
+        // Mirrored in x: the texture's column c is slab column 15 - c, and
+        // its row 15 - c is slab row c: slab column x holds slab row 15 - x
+        // (each with half a texel's margin, inside the slab).
+        assert_eq!(trim.extent(Edge::Left, 0.0), Some((14.5 / 16.0, 1.0)));
+        assert_eq!(trim.extent(Edge::Right, 1.0), Some((0.0, 1.5 / 16.0)));
+        assert_eq!(trim.extent(Edge::Bottom, 0.0), Some((14.5 / 16.0, 1.0)));
+        assert_eq!(trim.extent(Edge::Top, 0.5), Some((7.5 / 16.0, 9.5 / 16.0)));
+        // No slice there.
+        assert_eq!(trim.extent(Edge::Left, 0.03), None);
+        // An icon with an empty half: those slices are left out.
+        let mut half = diagonal_icon();
+        for row in 0..16 {
+            for col in 8..16 {
+                half[(row * 16 + col) * 4 + 3] = 0;
+            }
+        }
+        let spans = OpaqueSpans::new(16, 16, &half).unwrap();
+        let trim = SlabTrim {
+            spans: spans.on_slab(uv, (16, 16)).unwrap(),
+            slices: (16, 16),
+        };
+        let mut t = Tess::new(64, 64);
+        sliced_in_2d(
+            &mut t,
+            uv,
+            (16, 16),
+            (16, 16),
+            0.0625,
+            |_| true,
+            Some(&trim),
+        );
+        assert_eq!(t.vertices.len(), (2 + 32) * 6);
+    }
+
+    #[test]
+    fn the_glint_over_a_cut_slab_draws_the_slabs_own_quads() {
+        // A 128x sword under the held glint's 16 slices, and a dropped
+        // one's 255.
+        let mut rgba = vec![0u8; 128 * 128 * 4];
+        for i in 0..128usize {
+            for w in 0..6usize {
+                let col = (i + w).min(127);
+                rgba[((127 - i) * 128 + col) * 4 + 3] = 255;
+            }
+        }
+        let spans = OpaqueSpans::new(128, 128, &rgba).unwrap();
+        let uv = [1.0, 0.0, 0.0, 1.0];
+        let quads = |t: &Tess| -> Vec<[[f32; 4]; 6]> {
+            t.vertices
+                .chunks_exact(6)
+                .map(|q| std::array::from_fn(|i| q[i].position))
+                .collect()
+        };
+        for slices in [16, 255] {
+            let mut t = Tess::new(64, 64);
+            let trim = stack_in_2d(
+                &mut t,
+                &ItemStack::new(mc_item::item_by_id(276).unwrap(), 1, 0),
+                uv,
+                (128, 128),
+                0.0625,
+                spans.on_slab(uv, (128, 128)),
+            )
+            .unwrap();
+            let slab = quads(&t);
+            let start = t.vertices.len();
+            item_in_2d(
+                &mut t,
+                [0.0, 0.0, 1.0, 1.0],
+                (slices, slices),
+                0.0625,
+                |p| (p * 128.0).fract() == 0.0,
+                Some(&trim),
+            );
+            let glint = quads(&t)[start / 6..].to_vec();
+            assert!(glint.len() > 2, "{slices}: some slices");
+            for q in &glint {
+                assert!(slab.contains(q), "{slices}: a glint quad the slab lacks");
+            }
+        }
     }
 
     #[test]

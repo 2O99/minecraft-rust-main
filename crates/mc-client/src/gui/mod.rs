@@ -210,6 +210,8 @@ pub struct Textures {
     dynamic: HashMap<String, (TextureId, u32, u32)>,
     /// The item textures that animate (the items atlas's animated sprites).
     item_sprites: crate::texture_animation::ItemSprites,
+    /// The texels seen of each item texture, for the slabs drawn from it.
+    opaque: HashMap<TextureId, std::sync::Arc<crate::render::items::OpaqueSpans>>,
 }
 
 impl Textures {
@@ -223,6 +225,21 @@ impl Textures {
             }
         }
         self.item_sprites.clear();
+        self.opaque.clear();
+    }
+
+    /// The texels seen of item texture `id` ([`crate::render::items::OpaqueSpans`]),
+    /// where known: the texture is sampled texel by texel (no blur), and
+    /// `MCRS_NO_ITEM_TRIM` is not set.
+    pub fn opaque_spans(
+        &self,
+        id: TextureId,
+    ) -> Option<std::sync::Arc<crate::render::items::OpaqueSpans>> {
+        static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *OFF.get_or_init(|| std::env::var_os("MCRS_NO_ITEM_TRIM").is_some()) {
+            return None;
+        }
+        self.opaque.get(&id).cloned()
     }
 
     /// The part of an item texture to draw, `[u0, v0, u1, v1]`: the frame of
@@ -296,6 +313,12 @@ impl Textures {
                     .create_texture(gpu.device, gpu.queue, w, h, img.as_raw(), filter);
                 if clamp {
                     gpu.gui.set_clamp(gpu.device, id, true);
+                }
+                if !blur
+                    && resource.contains("/textures/items/")
+                    && let Some(spans) = crate::render::items::OpaqueSpans::new(w, h, img.as_raw())
+                {
+                    self.opaque.insert(id, std::sync::Arc::new(spans));
                 }
                 (id, w, h)
             }
