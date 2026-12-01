@@ -867,15 +867,32 @@ impl TessRenderer {
             return;
         };
         pass.set_vertex_buffer(0, vb.slice(base..));
+        // A pipeline or texture is set only when it changes: a player in
+        // armor switches between a handful of them dozens of times.
+        let mut bound: Option<(TessState, TextureId)> = None;
+        let mut pipeline: Option<&wgpu::RenderPipeline> = None;
         for cmd in &tess.commands {
-            let Some(bind_group) = gui.texture_bind_group(cmd.texture) else {
-                continue;
+            let key = cmd.state.pipeline_key();
+            let (key_changed, texture_changed) = match bound {
+                Some((k, t)) => (k != key, t != cmd.texture),
+                None => (true, true),
             };
-            let Some(pipeline) = self.pipelines.get(&cmd.state.pipeline_key()) else {
+            if texture_changed {
+                let Some(bind_group) = gui.texture_bind_group(cmd.texture) else {
+                    continue;
+                };
+                pass.set_bind_group(0, bind_group, &[]);
+            }
+            if key_changed {
+                pipeline = self.pipelines.get(&key);
+                if let Some(p) = pipeline {
+                    pass.set_pipeline(p);
+                }
+            }
+            bound = Some((key, cmd.texture));
+            if pipeline.is_none() {
                 continue;
-            };
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, bind_group, &[]);
+            }
             let first = draw.first + cmd.first;
             pass.draw(first..first + cmd.count, 0..1);
         }

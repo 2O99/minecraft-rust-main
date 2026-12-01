@@ -45,6 +45,26 @@ fn armor_material(stack: &ItemStack) -> Option<&'static str> {
     })
 }
 
+/// `RenderBiped.getArmorResource`: the texture of an armor `material`'s
+/// `layer` (1 or 2), or of its undyed overlay. Named without building a
+/// string, as each armor piece in view asks for it every frame.
+fn armor_texture(material: &str, layer: u8, overlay: bool) -> &'static str {
+    macro_rules! layers {
+        ($($m:literal),*) => {
+            match (material, layer == 2, overlay) {
+                $(
+                    ($m, false, false) => concat!("minecraft/textures/models/armor/", $m, "_layer_1.png"),
+                    ($m, true, false) => concat!("minecraft/textures/models/armor/", $m, "_layer_2.png"),
+                    ($m, false, true) => concat!("minecraft/textures/models/armor/", $m, "_layer_1_overlay.png"),
+                    ($m, true, true) => concat!("minecraft/textures/models/armor/", $m, "_layer_2_overlay.png"),
+                )*
+                _ => "minecraft/textures/models/armor/missing.png",
+            }
+        };
+    }
+    layers!("leather", "chainmail", "iron", "diamond", "gold")
+}
+
 /// `ItemArmor.getColor`: the dye of leather armor.
 fn leather_color(stack: &ItemStack) -> u32 {
     stack
@@ -128,6 +148,17 @@ impl PlayerLook {
         invisible: bool,
         player_flags: u8,
     ) -> Self {
+        Self::new_keyed(textures, name, show_capes, invisible, player_flags, true)
+    }
+
+    fn new_keyed(
+        textures: &PlayerTextures,
+        name: &str,
+        show_capes: bool,
+        invisible: bool,
+        player_flags: u8,
+        keyed: bool,
+    ) -> Self {
         PlayerLook {
             skin: textures.skin.clone(),
             cape: textures
@@ -136,7 +167,11 @@ impl PlayerLook {
                 .map(str::to_string),
             ears: name == "deadmau5" && textures.has_skin(),
             local: false,
-            key: crate::cb::cosmetics_sync::key(name),
+            key: if keyed {
+                crate::cb::cosmetics_sync::key(name)
+            } else {
+                String::new()
+            },
         }
     }
 
@@ -155,14 +190,17 @@ impl PlayerLook {
         }
     }
 
-    /// Another player.
-    pub fn of_other(p: &OtherPlayer, show_capes: bool) -> Self {
-        Self::new(
+    /// Another player. `shared` says whether any shared cosmetics are
+    /// known: without them the [`key`](Self::key) is left empty rather than
+    /// worked out for every player every frame.
+    pub fn of_other(p: &OtherPlayer, show_capes: bool, shared: bool) -> Self {
+        Self::new_keyed(
             &p.textures,
             &p.name,
             show_capes,
             p.is_invisible(),
             p.player_flags,
+            shared,
         )
     }
 }
@@ -381,9 +419,7 @@ fn armor_pass(
     stack.item.armor?;
     let material = armor_material(stack)?;
     let layer = if pass == 2 { 2 } else { 1 };
-    let (texture, _, _) = rc.texture(&format!(
-        "minecraft/textures/models/armor/{material}_layer_{layer}.png"
-    ));
+    let (texture, _, _) = rc.texture(armor_texture(material, layer, false));
     let mut model = ModelBiped::new(if pass == 2 { 0.5 } else { 1.0 });
     model.head.show_model = pass == 0;
     model.headwear.show_model = pass == 0;
@@ -400,9 +436,7 @@ fn armor_pass(
             (c & 255) as f32 / 255.0,
         ];
         // func_82408_c: the undyed overlay.
-        let (overlay, _, _) = rc.texture(&format!(
-            "minecraft/textures/models/armor/{material}_layer_{layer}_overlay.png"
-        ));
+        let (overlay, _, _) = rc.texture(armor_texture(material, layer, true));
         Some((model, texture, color, Some(overlay)))
     } else {
         Some((model, texture, [1.0; 3], None))
@@ -544,7 +578,7 @@ pub fn render_other_player(
         game.is_fishing(p.e.entity_id),
     )
     .hiding_stuck_arrows(hide_stuck_arrows);
-    let look = PlayerLook::of_other(p, rc.show_capes);
+    let look = PlayerLook::of_other(p, rc.show_capes, !rc.others.is_empty());
     let mut y = pos.y - p.e.y_offset;
     if p.is_sneaking() {
         y -= 0.125;
@@ -875,7 +909,9 @@ pub fn render_model(
     let worn = if look.local {
         Some(rc.cosmetics.clone())
     } else {
-        rc.others.get(&look.key).cloned()
+        (!rc.others.is_empty())
+            .then(|| rc.others.get(&look.key).cloned())
+            .flatten()
     }
     .unwrap_or_default();
     let emote = worn.emote.map(|e| (e.emote, rc.now_ms - e.started_ms));
@@ -1059,6 +1095,22 @@ mod tests {
         assert!((u + a.sin() / 3.0).abs() < 1e-5 && (v - a.cos() / 3.0).abs() < 1e-5);
         let [u, v] = at(armor_glint_matrix(1, 50.0), 0.0, 0.0);
         assert!((u - 4.0 * a.sin() / 3.0).abs() < 1e-5 && (v - 4.0 * a.cos() / 3.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn armor_textures_are_named_as_get_armor_resource_names_them() {
+        for material in ["leather", "chainmail", "iron", "diamond", "gold"] {
+            for layer in [1u8, 2] {
+                assert_eq!(
+                    armor_texture(material, layer, false),
+                    format!("minecraft/textures/models/armor/{material}_layer_{layer}.png")
+                );
+                assert_eq!(
+                    armor_texture(material, layer, true),
+                    format!("minecraft/textures/models/armor/{material}_layer_{layer}_overlay.png")
+                );
+            }
+        }
     }
 
     #[test]

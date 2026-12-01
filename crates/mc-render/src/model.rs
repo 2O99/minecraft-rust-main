@@ -7,6 +7,8 @@
 
 use crate::tess::Tess;
 use glam::{Mat3, Mat4, Vec3};
+use smallvec::SmallVec;
+use std::cell::RefCell;
 use std::f32::consts::PI;
 
 /// One face of a model box as `render` would draw it, under a transform:
@@ -179,7 +181,10 @@ pub struct ModelRenderer {
     pub mirror: bool,
     pub show_model: bool,
     pub is_hidden: bool,
-    pub cubes: Vec<ModelBox>,
+    /// Its boxes: one for nearly every part, kept inline so that a model
+    /// is copied without allocating (a biped is built several times a
+    /// frame for each player in view: its body and armor).
+    pub cubes: SmallVec<[ModelBox; 1]>,
 }
 
 impl ModelRenderer {
@@ -195,7 +200,7 @@ impl ModelRenderer {
             mirror: false,
             show_model: true,
             is_hidden: false,
-            cubes: Vec::new(),
+            cubes: SmallVec::new(),
         }
     }
 
@@ -356,7 +361,27 @@ impl ModelBiped {
     }
 
     /// `ModelBiped(inflate, yOffset, textureWidth, textureHeight)`
+    ///
+    /// The boxes are worked out once for each set of arguments; later
+    /// models are copies of that one (each player in view needs one for
+    /// the body and one for each armor piece, every frame).
     pub fn with_texture(inflate: f32, y: f32, tw: i32, th: i32) -> Self {
+        type Key = (u32, u32, i32, i32);
+        thread_local! {
+            static BUILT: RefCell<Vec<(Key, ModelBiped)>> = const { RefCell::new(Vec::new()) };
+        }
+        let key = (inflate.to_bits(), y.to_bits(), tw, th);
+        BUILT.with_borrow_mut(|built| {
+            if let Some((_, m)) = built.iter().find(|(k, _)| *k == key) {
+                return m.clone();
+            }
+            let m = Self::build(inflate, y, tw, th);
+            built.push((key, m.clone()));
+            m
+        })
+    }
+
+    fn build(inflate: f32, y: f32, tw: i32, th: i32) -> Self {
         let mut cloak = ModelRenderer::new(tw, th, 0, 0);
         cloak.add_box(-5.0, 0.0, -1.0, 10, 16, 1, inflate);
         let mut ears = ModelRenderer::new(tw, th, 24, 0);
@@ -631,6 +656,20 @@ impl ModelChest {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_biped_is_built_once_and_copied_after() {
+        for inflate in [0.0, 0.5, 1.0] {
+            let fresh = ModelBiped::build(inflate, 0.0, 64, 32);
+            assert_eq!(ModelBiped::new(inflate), fresh);
+            assert_eq!(ModelBiped::new(inflate), fresh);
+        }
+        // A copy changed by its user leaves the next one as built.
+        let mut posed = ModelBiped::new(0.0);
+        posed.head.show_model = false;
+        posed.set_rotation_angles(1.0, 0.5, 3.0, 20.0, 10.0);
+        assert_eq!(ModelBiped::new(0.0), ModelBiped::build(0.0, 0.0, 64, 32));
+    }
+
     use super::*;
 
     #[test]
