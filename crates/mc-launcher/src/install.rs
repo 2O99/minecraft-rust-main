@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! <install root>
-//!   client\mc-client.exe          the native client, from the launcher
+//!   client\javaw.exe              the native client, from the launcher
 //!   client\assets\minecraft\...   the jar's resources: Mojang's jar with
 //!                                 CheatBreaker's resources over it
 //!   client\pack.png               the jar's own (DefaultResourcePack's icon)
@@ -148,9 +148,12 @@ impl Layout {
         self.root.join("client")
     }
 
+    /// The client as installed. On Windows it is named `javaw.exe`, the
+    /// Java client's process name, which tools that pick Minecraft out by
+    /// its process (ExitLag and the like) look for.
     pub fn client_exe(&self) -> PathBuf {
         self.client_dir().join(if cfg!(windows) {
-            "mc-client.exe"
+            "javaw.exe"
         } else {
             "mc-client"
         })

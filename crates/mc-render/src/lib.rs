@@ -4,6 +4,7 @@ pub mod atlas;
 pub mod backend;
 pub mod blocks;
 pub mod camera;
+pub mod chunk_arena;
 pub mod cbfont;
 pub mod font;
 pub mod frame_vertices;

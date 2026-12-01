@@ -148,6 +148,11 @@ pub fn brightness(packed: u32) -> u32 {
 pub struct ChunkMesh {
     pub vertices: Vec<BlockVertex>,
     pub indices: Vec<u32>,
+    /// For a column [`ChunkMesher::mesh`] made: where each 16-block
+    /// section's indices end (the blocks are walked from the bottom up), so
+    /// that a section out of view can be left out as vanilla's render
+    /// chunks are. All zero for other meshes.
+    pub sections: [u32; 16],
 }
 
 impl ChunkMesh {
@@ -695,6 +700,11 @@ impl ChunkMesher {
                     };
                     self.mesh_block(&mut out, &ctx);
                 }
+            }
+            if y % 16 == 15 {
+                let s = (y / 16) as usize;
+                out.solid.sections[s] = out.solid.indices.len() as u32;
+                out.translucent.sections[s] = out.translucent.indices.len() as u32;
             }
         }
         out

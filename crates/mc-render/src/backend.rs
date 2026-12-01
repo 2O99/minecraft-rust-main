@@ -250,11 +250,63 @@ impl Uniforms {
 }
 
 /// One uploaded mesh.
-#[derive(Debug)]
-pub struct ChunkBuffer {
-    pub vertex_buffer: wgpu::Buffer,
-    pub index_buffer: wgpu::Buffer,
-    pub index_count: u32,
+pub use crate::chunk_arena::ChunkBuffer;
+
+/// `DrawIndexedIndirectArgs`: one terrain draw, as the GPU reads it from
+/// an indirect buffer.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+struct IndexedDraw {
+    index_count: u32,
+    instance_count: u32,
+    first_index: u32,
+    base_vertex: i32,
+    first_instance: u32,
+}
+
+/// The draws of `b` (chunk `instance` of the frame's list) for its runs of
+/// sections `visible` keeps.
+fn push_draws(
+    b: &ChunkBuffer,
+    instance: u32,
+    visible: impl FnMut(i32) -> bool,
+    out: &mut Vec<IndexedDraw>,
+) {
+    b.visible_runs(visible, |r| {
+        out.push(IndexedDraw {
+            index_count: r.end - r.start,
+            instance_count: 1,
+            first_index: b.first_index + r.start,
+            base_vertex: b.vertices.start as i32,
+            first_instance: instance,
+        })
+    });
+}
+
+/// Every chunk's whole mesh in one pass, drawn one by one.
+fn whole_draws<'a>(
+    chunks: &[DrawChunk<'a>],
+    buffer: impl Fn(&DrawChunk<'a>) -> Option<&'a ChunkBuffer>,
+) -> PassDraws {
+    let mut draws = Vec::new();
+    for (i, c) in chunks.iter().enumerate() {
+        if let Some(b) = buffer(c) {
+            push_draws(b, i as u32, |_| true, &mut draws);
+        }
+    }
+    PassDraws {
+        draws,
+        indirect: None,
+    }
+}
+
+/// The terrain draws of one pass for a frame.
+#[derive(Debug, Clone, Default)]
+struct PassDraws {
+    draws: Vec<IndexedDraw>,
+    /// Where `draws` were written in the indirect buffer, when they are
+    /// drawn with one `multi_draw_indexed_indirect`.
+    indirect: Option<std::ops::Range<u64>>,
 }
 
 /// A chunk column to draw: its position and its two passes.
@@ -271,6 +323,9 @@ pub struct DrawChunk<'a> {
 pub struct WorldPrep {
     /// The chunks' offsets in `instances`.
     instances: Option<std::ops::Range<u64>>,
+    /// Pass 0's and pass 1's draws: the sections in view of each chunk.
+    solid: PassDraws,
+    translucent: PassDraws,
 }
 
 /// An in-progress frame.
@@ -326,6 +381,11 @@ pub struct Renderer<'window> {
     /// The frame's chunk offsets, and what was last written there.
     instances: crate::frame_vertices::FrameVertices,
     last_instances: Option<(Vec<ChunkInstance>, std::ops::Range<u64>)>,
+    /// Every chunk mesh, in two shared buffers.
+    arena: crate::chunk_arena::ChunkArena,
+    /// The terrain's draws for `multi_draw_indexed_indirect`, while the
+    /// device has it (`MCRS_NO_MULTI_DRAW` turns it off).
+    indirect: Option<crate::frame_vertices::FrameVertices>,
     /// CheatBreaker's motion blur while it is on: the world pass draws
     /// into its scene.
     motion_blur: Option<crate::motion_blur::MotionBlur>,
@@ -415,11 +475,21 @@ impl<'window> Renderer<'window> {
             return Err(surface_error.map_or(RenderError::NoAdapter, RenderError::Surface));
         };
 
+        // The whole terrain pass in one call, where the GPU can take the
+        // chunk offsets' instance from the indirect buffer.
+        let indirect_features =
+            wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE;
+        let multi_draw = adapter.features().contains(indirect_features)
+            && std::env::var_os("MCRS_NO_MULTI_DRAW").is_none();
         let (device, queue) = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {
                     label: Some("mc-render device"),
-                    required_features: wgpu::Features::empty(),
+                    required_features: if multi_draw {
+                        indirect_features
+                    } else {
+                        wgpu::Features::empty()
+                    },
                     required_limits: wgpu::Limits::default(),
                 },
                 None,
@@ -636,6 +706,13 @@ impl<'window> Renderer<'window> {
             present_modes: surface_caps.present_modes.clone(),
             instances: crate::frame_vertices::FrameVertices::new("chunk instances"),
             last_instances: None,
+            arena: crate::chunk_arena::ChunkArena::new(),
+            indirect: multi_draw.then(|| {
+                crate::frame_vertices::FrameVertices::with_usage(
+                    "terrain draws",
+                    wgpu::BufferUsages::INDIRECT,
+                )
+            }),
             motion_blur: None,
         })
     }
@@ -779,32 +856,22 @@ impl<'window> Renderer<'window> {
         }
     }
 
-    /// Upload mesh geometry to the GPU. `None` for an empty mesh.
-    pub fn upload_chunk(&self, vertices: &[BlockVertex], indices: &[u32]) -> Option<ChunkBuffer> {
-        if vertices.is_empty() || indices.is_empty() {
-            return None;
-        }
-        let vertex_buffer = wgpu::util::DeviceExt::create_buffer_init(
-            &self.device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("chunk vertices"),
-                contents: bytemuck::cast_slice(vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        );
-        let index_buffer = wgpu::util::DeviceExt::create_buffer_init(
-            &self.device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("chunk indices"),
-                contents: bytemuck::cast_slice(indices),
-                usage: wgpu::BufferUsages::INDEX,
-            },
-        );
-        Some(ChunkBuffer {
-            vertex_buffer,
-            index_buffer,
-            index_count: indices.len() as u32,
-        })
+    /// Upload mesh geometry to the GPU (into the chunk arena). `None` for
+    /// an empty mesh. `sections` are the mesh's section ends
+    /// ([`crate::mesh::ChunkMesh::sections`]).
+    pub fn upload_chunk(
+        &mut self,
+        vertices: &[BlockVertex],
+        indices: &[u32],
+        sections: [u32; 16],
+    ) -> Option<ChunkBuffer> {
+        self.arena
+            .upload(&self.device, &self.queue, vertices, indices, sections)
+    }
+
+    /// Whether the terrain is drawn with one indirect call a pass.
+    pub fn multi_draw(&self) -> bool {
+        self.indirect.is_some()
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -926,6 +993,9 @@ impl<'window> Renderer<'window> {
     fn start_frame(&mut self) {
         self.instances.start_frame();
         self.last_instances = None;
+        if let Some(i) = self.indirect.as_mut() {
+            i.start_frame();
+        }
     }
 
     /// The chunks' offsets from the camera, written for this frame (once
@@ -1014,8 +1084,35 @@ impl<'window> Renderer<'window> {
         let uniforms = Uniforms::from_view(view, atlas, &self.world);
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        let instances = self.chunk_instances(view, chunks);
+        // RenderGlobal.clipRenderersByFrustum, by vanilla's 16-block
+        // render chunks: a column's sections out of view are left out.
+        let frustum = crate::frustum::Frustum::new(view);
+        let mut solid = PassDraws::default();
+        let mut translucent = PassDraws::default();
+        for (i, c) in chunks.iter().enumerate() {
+            let visible = |sy| frustum.sees_section(c.pos.0, sy, c.pos.1);
+            for (buf, out) in [(c.solid, &mut solid), (c.translucent, &mut translucent)] {
+                if let Some(b) = buf {
+                    push_draws(b, i as u32, visible, &mut out.draws);
+                }
+            }
+        }
+        if let Some(indirect) = self.indirect.as_mut() {
+            for pass in [&mut solid, &mut translucent] {
+                if !pass.draws.is_empty() {
+                    pass.indirect = Some(indirect.push(
+                        &self.device,
+                        &self.queue,
+                        bytemuck::cast_slice(&pass.draws),
+                    ));
+                }
+            }
+        }
         WorldPrep {
-            instances: self.chunk_instances(view, chunks),
+            instances,
+            solid,
+            translucent,
         }
     }
 
@@ -1109,9 +1206,9 @@ impl<'window> Renderer<'window> {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         prep: &WorldPrep,
-        chunks: &[DrawChunk<'a>],
+        _chunks: &[DrawChunk<'a>],
     ) {
-        self.record_chunks(pass, prep, chunks, &self.solid_pipeline, |c| c.solid);
+        self.record_chunks(pass, prep, &prep.solid, &self.solid_pipeline);
     }
 
     /// Terrain pass 1 in the world's pass (see
@@ -1120,21 +1217,23 @@ impl<'window> Renderer<'window> {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         prep: &WorldPrep,
-        chunks: &[DrawChunk<'a>],
+        _chunks: &[DrawChunk<'a>],
     ) {
-        self.record_chunks(pass, prep, chunks, &self.translucent_pipeline, |c| {
-            c.translucent
-        });
+        self.record_chunks(pass, prep, &prep.translucent, &self.translucent_pipeline);
     }
 
+    /// One pass's terrain: the arena's buffers bound once, then one
+    /// indirect call, or a draw for each run of sections in view.
     fn record_chunks<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         prep: &WorldPrep,
-        chunks: &[DrawChunk<'a>],
+        draws: &PassDraws,
         pipeline: &'a wgpu::RenderPipeline,
-        buffer: impl Fn(&DrawChunk<'a>) -> Option<&'a ChunkBuffer>,
     ) {
+        if draws.draws.is_empty() {
+            return;
+        }
         let (Some(range), Some(instances), Some(bind_group)) = (
             prep.instances.clone(),
             self.instances.buffer(),
@@ -1145,12 +1244,32 @@ impl<'window> Renderer<'window> {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_vertex_buffer(1, instances.slice(range));
-        for (i, chunk) in chunks.iter().enumerate() {
-            let Some(buf) = buffer(chunk) else { continue };
-            let i = i as u32;
-            pass.set_vertex_buffer(0, buf.vertex_buffer.slice(..));
-            pass.set_index_buffer(buf.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..buf.index_count, 0, i..i + 1);
+        self.record_draws(pass, draws);
+    }
+
+    /// `draws` with the arena bound (and the pipeline, bind group and
+    /// instances set by the caller).
+    fn record_draws<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, draws: &PassDraws) {
+        let (Some(vertices), Some(indices)) =
+            (self.arena.vertex_buffer(), self.arena.index_buffer())
+        else {
+            return;
+        };
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        if let (Some(range), Some(buffer)) = (
+            draws.indirect.clone(),
+            self.indirect.as_ref().and_then(|i| i.buffer()),
+        ) {
+            pass.multi_draw_indexed_indirect(buffer, range.start, draws.draws.len() as u32);
+            return;
+        }
+        for d in &draws.draws {
+            pass.draw_indexed(
+                d.first_index..d.first_index + d.index_count,
+                d.base_vertex,
+                d.first_instance..d.first_instance + 1,
+            );
         }
     }
 
@@ -1220,13 +1339,8 @@ impl<'window> Renderer<'window> {
         };
         pass.set_pipeline(&self.solid_pipeline);
         pass.set_vertex_buffer(1, instances.slice(range));
-        for (i, chunk) in chunks.iter().enumerate() {
-            let Some(buf) = chunk.solid else { continue };
-            let i = i as u32;
-            pass.set_vertex_buffer(0, buf.vertex_buffer.slice(..));
-            pass.set_index_buffer(buf.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..buf.index_count, 0, i..i + 1);
-        }
+        let draws = whole_draws(chunks, |c| c.solid);
+        self.record_draws(&mut pass, &draws);
     }
 
     /// Terrain pass 1 (`renderAllSortedRenderers(1, …)`): water, ice and
@@ -1265,15 +1379,8 @@ impl<'window> Renderer<'window> {
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_pipeline(&self.translucent_pipeline);
         pass.set_vertex_buffer(1, instances.slice(range));
-        for (i, chunk) in chunks.iter().enumerate() {
-            let Some(buf) = chunk.translucent else {
-                continue;
-            };
-            let i = i as u32;
-            pass.set_vertex_buffer(0, buf.vertex_buffer.slice(..));
-            pass.set_index_buffer(buf.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..buf.index_count, 0, i..i + 1);
-        }
+        let draws = whole_draws(chunks, |c| c.translucent);
+        self.record_draws(&mut pass, &draws);
     }
 
     /// Submit the frame. On-screen frames are presented and return `None`;

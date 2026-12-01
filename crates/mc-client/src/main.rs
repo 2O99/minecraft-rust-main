@@ -1554,7 +1554,7 @@ impl App {
         }
         self.meshing.remove(&done.pos);
         let r = self.radius();
-        let (Some(session), Some(renderer)) = (self.session.as_mut(), self.renderer.as_ref())
+        let (Some(session), Some(renderer)) = (self.session.as_mut(), self.renderer.as_mut())
         else {
             return false;
         };
@@ -1572,8 +1572,12 @@ impl App {
             pos,
             ChunkGpu {
                 pos,
-                solid: renderer.upload_chunk(&m.solid.vertices, &m.solid.indices),
-                translucent: renderer.upload_chunk(&m.translucent.vertices, &m.translucent.indices),
+                solid: renderer.upload_chunk(&m.solid.vertices, &m.solid.indices, m.solid.sections),
+                translucent: renderer.upload_chunk(
+                    &m.translucent.vertices,
+                    &m.translucent.indices,
+                    m.translucent.sections,
+                ),
                 special: m
                     .special
                     .iter()

@@ -8,6 +8,22 @@ investigation. What works today, by category, is in
 
 ## Done
 
+### Terrain in one buffer and one call (2026-12-01)
+
+- [x] **Chunk arena** (`mc-render::chunk_arena`): every chunk mesh is a
+      range of two shared buffers instead of two buffers of its own, so an
+      upload creates no buffer and the terrain binds its buffers once a pass.
+- [x] **One indirect call a pass** (`multi_draw_indexed_indirect`) where the
+      device has `MULTI_DRAW_INDIRECT` and `INDIRECT_FIRST_INSTANCE`;
+      `MCRS_NO_MULTI_DRAW=1` draws them one by one.
+- [x] **Sections out of view** are left out, as `clipRenderersByFrustum` does
+      with vanilla's 16-block render chunks (`ChunkMesh::sections`).
+- [x] The installed client is `client\javaw.exe` on Windows, the process name
+      ExitLag looks for.
+
+Captures of `creativetest` from four angles are identical to before, pixel for
+pixel (lavapipe).
+
 ### Frame time in a fight, again (2026-12-01)
 
 Measured with `render::fight_bench` (an ignored test: two players in
