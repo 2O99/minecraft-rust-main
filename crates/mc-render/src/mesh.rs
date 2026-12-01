@@ -151,8 +151,102 @@ pub struct ChunkMesh {
     /// For a column [`ChunkMesher::mesh`] made: where each 16-block
     /// section's indices end (the blocks are walked from the bottom up), so
     /// that a section out of view can be left out as vanilla's render
-    /// chunks are. All zero for other meshes.
+    /// chunks are. All zero for other meshes, and once the quads are
+    /// grouped by the way they face ([`Self::facings`]).
     pub sections: [u32; 16],
+    /// A column's solid quads grouped by the way they face, each group's by
+    /// section ([`ChunkMesh::group_by_facing`]).
+    pub facings: Option<Box<Facings>>,
+}
+
+/// The groups [`ChunkMesh::group_by_facing`] sorts quads into: one for each
+/// side, in [`FACE_OFFSETS`]' order, holding the quads that lie in a plane
+/// facing that way, and a last one for the rest (plants, which are
+/// double-sided, torches, the slopes of flowing liquids).
+pub const FACE_GROUPS: usize = 7;
+
+/// How far behind the plane of a quad the eye has to be for the quad to be
+/// left out of a frame: well clear of the rounding in the eye's position,
+/// and of the quads seen edge on, which draw nothing either way.
+pub const FACING_MARGIN: f32 = 1.0 / 256.0;
+
+/// A column's solid quads by the way they face ([`FACE_GROUPS`]), each
+/// group's by section. Seen from the eye, a quad of a side faces away when
+/// the eye is behind its plane, and back-face culling drops it, but only
+/// after the GPU has transformed its four vertices: grouped like this, a
+/// frame leaves such quads out of its draws (about half of the terrain's,
+/// from most places).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Facings {
+    /// Where group `g`'s quads of section `s` start in the indices
+    /// (`starts[g][s]`); `starts[g][16]` is where the group ends.
+    pub starts: [[u32; 17]; FACE_GROUPS],
+    /// For each side and section, the plane of the quads facing that way
+    /// that is the easiest to see: the lowest of the quads facing up, the
+    /// highest of those facing down, and so on. Behind it, the eye sees
+    /// none of them. Infinite where there are none.
+    pub planes: [[f32; 16]; 6],
+}
+
+impl Facings {
+    /// Whether some quad of `side` (in [`FACE_OFFSETS`]' order; any
+    /// other group always) in section `s` faces `eye`, in the mesh's own
+    /// coordinates.
+    pub fn seen_from(&self, group: usize, s: usize, eye: [f32; 3]) -> bool {
+        let Some(&plane) = self.planes.get(group).map(|p| &p[s]) else {
+            return true;
+        };
+        let (axis, towards_plus) = SIDE_AXES[group];
+        if towards_plus {
+            eye[axis] > plane - FACING_MARGIN
+        } else {
+            eye[axis] < plane + FACING_MARGIN
+        }
+    }
+}
+
+/// The axis each side lies across, and whether it faces towards its plus
+/// end.
+const SIDE_AXES: [(usize, bool); 6] = [
+    (1, false),
+    (1, true),
+    (2, false),
+    (2, true),
+    (0, false),
+    (0, true),
+];
+
+/// The group of a triangle pair, `None` for the last group (see
+/// [`FACE_GROUPS`]): the side whose plane both triangles lie in, facing
+/// the same way (they face the way their corners turn anticlockwise, as
+/// [`FACE_CORNERS`] does), with that plane.
+fn quad_facing(vertices: &[BlockVertex], quad: &[u32]) -> Option<(usize, f32)> {
+    let corner = |i: usize| vertices.get(quad[i] as usize).map(|v| v.position);
+    let corners: [[f32; 3]; 6] = [
+        corner(0)?,
+        corner(1)?,
+        corner(2)?,
+        corner(3)?,
+        corner(4)?,
+        corner(5)?,
+    ];
+    let axis = (0..3).find(|&a| corners.iter().all(|c| c[a] == corners[0][a]))?;
+    // Both triangles' turn about the axis (their normals lie along it).
+    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+    let turn = |t: &[[f32; 3]]| {
+        let (a, b, c) = (t[0], t[1], t[2]);
+        (b[u] - a[u]) * (c[v] - a[v]) - (b[v] - a[v]) * (c[u] - a[u])
+    };
+    let (t1, t2) = (turn(&corners[0..3]), turn(&corners[3..6]));
+    let towards_plus = if t1 >= 0.0 && t2 >= 0.0 && t1 + t2 > 0.0 {
+        true
+    } else if t1 <= 0.0 && t2 <= 0.0 && t1 + t2 < 0.0 {
+        false
+    } else {
+        return None;
+    };
+    let side = SIDE_AXES.iter().position(|&s| s == (axis, towards_plus))?;
+    Some((side, corners[0][axis]))
 }
 
 impl ChunkMesh {
@@ -208,6 +302,72 @@ impl ChunkMesh {
         }
         self.indices
             .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    /// Order a column's quads (as [`ChunkMesher::mesh`] made them, in
+    /// sections) by the way they face, into [`Self::facings`]. Within a
+    /// group the quads keep their order: the fancy grass side overlay
+    /// still comes after the side it lies on.
+    pub fn group_by_facing(&mut self) {
+        let n = self.indices.len();
+        if n == 0
+            || !n.is_multiple_of(6)
+            || self.sections[15] as usize != n
+            || self.facings.is_some()
+        {
+            return;
+        }
+        // Each quad's group and section, in order.
+        let mut quads: Vec<(u8, u8)> = Vec::with_capacity(n / 6);
+        let mut planes = [[0.0f32; 16]; 6];
+        for (side, p) in planes.iter_mut().enumerate() {
+            let towards_plus = SIDE_AXES[side].1;
+            *p = [if towards_plus {
+                f32::INFINITY
+            } else {
+                f32::NEG_INFINITY
+            }; 16];
+        }
+        let mut count = [[0u32; 16]; FACE_GROUPS];
+        let mut start = 0usize;
+        for (s, &end) in self.sections.iter().enumerate() {
+            for quad in self.indices[start..end as usize].chunks_exact(6) {
+                let group = match quad_facing(&self.vertices, quad) {
+                    Some((side, plane)) => {
+                        let p = &mut planes[side][s];
+                        *p = if SIDE_AXES[side].1 {
+                            p.min(plane)
+                        } else {
+                            p.max(plane)
+                        };
+                        side
+                    }
+                    None => FACE_GROUPS - 1,
+                };
+                count[group][s] += 6;
+                quads.push((group as u8, s as u8));
+            }
+            start = end as usize;
+        }
+        let mut starts = [[0u32; 17]; FACE_GROUPS];
+        let mut at = 0u32;
+        for (g, c) in count.iter().enumerate() {
+            for s in 0..16 {
+                starts[g][s] = at;
+                at += c[s];
+            }
+            starts[g][16] = at;
+        }
+        let mut next = starts;
+        let mut grouped = vec![0u32; n];
+        for (quad, &(g, s)) in self.indices.chunks_exact(6).zip(&quads) {
+            let at = &mut next[g as usize][s as usize];
+            grouped[*at as usize..*at as usize + 6].copy_from_slice(quad);
+            *at += 6;
+        }
+        self.indices = grouped;
+        self.sections = [0; 16];
+        self.facings = Some(Box::new(Facings { starts, planes }));
     }
 }
 
@@ -707,6 +867,8 @@ impl ChunkMesher {
                 out.translucent.sections[s] = out.translucent.indices.len() as u32;
             }
         }
+        // The translucent quads keep the order they are blended in.
+        out.solid.group_by_facing();
         out
     }
 
@@ -2198,6 +2360,127 @@ mod tests {
         let m = mesh(&w);
         let n = m.solid.vertices.len() as u32;
         assert!(m.solid.indices.iter().all(|i| *i < n));
+    }
+
+    #[test]
+    fn a_cube_has_one_quad_in_each_sides_group() {
+        let mut w = TestWorld::new();
+        w.set(3, 70, 5, 1);
+        let m = mesh(&w);
+        let f = m.solid.facings.as_deref().expect("grouped by facing");
+        let s = 70 / 16;
+        for side in 0..6 {
+            assert_eq!(f.starts[side][s + 1] - f.starts[side][s], 6, "side {side}");
+        }
+        assert_eq!(f.starts[6][16], f.starts[6][0], "nothing else");
+        assert_eq!(f.starts[6][16] as usize, m.solid.indices.len());
+        assert_eq!(f.planes[0][s], 70.0);
+        assert_eq!(f.planes[1][s], 71.0);
+        assert_eq!(f.planes[2][s], 5.0);
+        assert_eq!(f.planes[3][s], 6.0);
+        assert_eq!(f.planes[4][s], 3.0);
+        assert_eq!(f.planes[5][s], 4.0);
+        for (side, &(axis, _)) in SIDE_AXES.iter().enumerate() {
+            let at = f.starts[side][s] as usize;
+            for &i in &m.solid.indices[at..at + 6] {
+                let p = m.solid.vertices[i as usize].position[axis];
+                assert_eq!(p, f.planes[side][s], "side {side}");
+            }
+        }
+        assert_eq!(m.solid.sections, [0; 16], "section ends no longer hold");
+    }
+
+    #[test]
+    fn plants_and_overlays_keep_their_place() {
+        let mut w = TestWorld::new();
+        // Grass with its fancy side overlays, a flower on it, stone above.
+        w.set(8, 64, 8, 2);
+        w.set(8, 65, 8, 38);
+        w.set(8, 80, 8, 1);
+        let mut m = ChunkMesher::new();
+        m.fancy_graphics = true;
+        let m = m.mesh(&w);
+        let f = m.solid.facings.as_deref().expect("grouped by facing");
+        // The flower's crossed quads are their own group, section 4.
+        assert_eq!(f.starts[6][5] - f.starts[6][4], 4 * 6);
+        // Every quad is still there, once.
+        let mut quads: Vec<[u32; 6]> = m
+            .solid
+            .indices
+            .chunks_exact(6)
+            .map(|q| q.try_into().unwrap())
+            .collect();
+        let n = quads.len();
+        quads.sort();
+        quads.dedup();
+        assert_eq!(quads.len(), n);
+        // A side's overlay comes after the side it lies on (same plane, same
+        // group), as it was drawn.
+        let s = 4;
+        let at = f.starts[2][s] as usize;
+        let end = f.starts[2][s + 1] as usize;
+        let side: Vec<u32> = m.solid.indices[at..end].to_vec();
+        assert_eq!(side.len(), 2 * 6, "the north side and its overlay");
+        assert!(side[0] < side[6], "the side's vertices come first");
+    }
+
+    /// The signed area of a triangle on the screen of `view`: positive for
+    /// one the GPU draws (anticlockwise, `FrontFace::Ccw`), negative for one
+    /// it culls.
+    fn screen_turn(view: &crate::backend::View, tri: [[f32; 3]; 3]) -> f32 {
+        let m = view.projection * view.modelview;
+        let p = tri.map(|c| {
+            let rel = glam::DVec3::from(c.map(f64::from)) - view.origin;
+            let clip = m * rel.as_vec3().extend(1.0);
+            assert!(clip.w > 0.0, "in front of the eye");
+            glam::Vec2::new(clip.x, clip.y) / clip.w
+        });
+        (p[1] - p[0]).perp_dot(p[2] - p[0])
+    }
+
+    #[test]
+    fn faces_left_out_are_those_the_gpu_culls() {
+        let mut w = TestWorld::new();
+        w.set(5, 64, 5, 1);
+        let m = mesh(&w);
+        let f = m.solid.facings.as_deref().expect("grouped by facing");
+        let centre = glam::Vec3::new(5.5, 64.5, 5.5);
+        let mut left_out = 0;
+        let steps: Vec<f32> = (-12..=12)
+            .map(|i| i as f32 * 0.25)
+            .chain([1.0 / 512.0, -1.0 / 512.0, 0.5 + 1.0 / 128.0])
+            .collect();
+        for &dx in &steps {
+            for &dy in &steps {
+                for &dz in &steps {
+                    let eye = centre + glam::Vec3::new(dx, dy, dz) * 2.0;
+                    let look = centre - eye;
+                    if look.abs().max_element() < 1.5 {
+                        continue; // too close to see the whole cube
+                    }
+                    let d = look.normalize();
+                    let mut c = crate::camera::Camera::new();
+                    c.position = eye;
+                    c.pitch = (-d.y).asin().to_degrees();
+                    c.yaw = (-d.x).atan2(d.z).to_degrees();
+                    let view = crate::backend::View::from_camera(&c, 1.0);
+                    let e = eye.to_array();
+                    for side in 0..6 {
+                        if f.seen_from(side, 4, e) {
+                            continue;
+                        }
+                        left_out += 1;
+                        let at = f.starts[side][4] as usize;
+                        for tri in m.solid.indices[at..at + 6].chunks_exact(3) {
+                            let t = [0, 1, 2].map(|k| m.solid.vertices[tri[k] as usize].position);
+                            let turn = screen_turn(&view, t);
+                            assert!(turn <= 0.0, "side {side} from {eye}: {turn}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(left_out > 1000, "{left_out}");
     }
 
     #[test]

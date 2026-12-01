@@ -7,7 +7,7 @@
 //! once, and (where the GPU allows it) with one indirect call for all of it
 //! ([`crate::backend::Renderer::record_solid`]).
 
-use crate::mesh::BlockVertex;
+use crate::mesh::{BlockVertex, ChunkMesh, FACE_GROUPS, Facings};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
@@ -27,21 +27,55 @@ pub struct ChunkBuffer {
     /// The first index, in indices from the start of the buffer.
     pub(crate) first_index: u32,
     pub index_count: u32,
-    /// Where each section's indices end ([`crate::mesh::ChunkMesh::sections`]);
-    /// all zero when unknown.
+    /// Where each section's indices end ([`ChunkMesh::sections`]); all zero
+    /// when unknown.
     pub(crate) sections: [u32; 16],
+    /// The quads grouped by the way they face ([`ChunkMesh::facings`]).
+    pub(crate) facings: Option<Box<Facings>>,
     freed: Freed,
 }
 
 impl ChunkBuffer {
     /// The index ranges (relative to [`first_index`](Self::first_index))
-    /// of the sections `visible` keeps, runs of neighbours merged into one.
+    /// of the sections `visible` keeps, runs of neighbours merged into one,
+    /// and of the quads grouped by facing ([`Facings`]), only those of the
+    /// groups that face `eye` (in the mesh's coordinates) when it is given.
     /// Without section ends, the whole mesh.
     pub(crate) fn visible_runs(
         &self,
         mut visible: impl FnMut(i32) -> bool,
+        eye: Option<[f32; 3]>,
         mut out: impl FnMut(Range<u32>),
     ) {
+        if let Some(f) = &self.facings {
+            // A section's frustum test, made once for all its groups.
+            let mut seen: [Option<bool>; 16] = [None; 16];
+            let mut run: Option<Range<u32>> = None;
+            for g in 0..FACE_GROUPS {
+                for (s, seen) in seen.iter_mut().enumerate() {
+                    let (start, end) = (f.starts[g][s], f.starts[g][s + 1]);
+                    if start == end
+                        || !*seen.get_or_insert_with(|| visible(s as i32))
+                        || !eye.is_none_or(|e| f.seen_from(g, s, e))
+                    {
+                        continue;
+                    }
+                    match &mut run {
+                        Some(r) if r.end == start => r.end = end,
+                        _ => {
+                            if let Some(r) = run.take() {
+                                out(r);
+                            }
+                            run = Some(start..end);
+                        }
+                    }
+                }
+            }
+            if let Some(r) = run {
+                out(r);
+            }
+            return;
+        }
         if self.sections[15] != self.index_count {
             out(0..self.index_count);
             return;
@@ -200,10 +234,9 @@ impl ChunkArena {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        vertices: &[BlockVertex],
-        indices: &[u32],
-        sections: [u32; 16],
+        mesh: &ChunkMesh,
     ) -> Option<ChunkBuffer> {
+        let (vertices, indices) = (&mesh.vertices, &mesh.indices);
         if vertices.is_empty() || indices.is_empty() {
             return None;
         }
@@ -219,7 +252,8 @@ impl ChunkArena {
             vertices: v..v + nv,
             first_index: i,
             index_count: ni,
-            sections,
+            sections: mesh.sections,
+            facings: mesh.facings.clone(),
             freed: self.freed.clone(),
         })
     }
@@ -285,11 +319,12 @@ mod tests {
             first_index: 0,
             index_count: 24,
             sections,
+            facings: None,
             freed: Arc::default(),
         };
         let runs = |keep: &dyn Fn(i32) -> bool| {
             let mut v = Vec::new();
-            b.visible_runs(keep, |r| v.push(r));
+            b.visible_runs(keep, None, |r| v.push(r));
             v
         };
         assert_eq!(runs(&|_| true), vec![0..24]);
@@ -302,10 +337,63 @@ mod tests {
             first_index: 0,
             index_count: 24,
             sections: [0; 16],
+            facings: None,
             freed: Arc::default(),
         };
         let mut v = Vec::new();
-        whole.visible_runs(|_| false, |r| v.push(r));
+        whole.visible_runs(|_| false, None, |r| v.push(r));
         assert_eq!(v, vec![0..24]);
+    }
+
+    #[test]
+    fn groups_facing_away_from_the_eye_are_left_out() {
+        // Down in section 2, up in 2 and 3, west in 2, a plant in 3.
+        let mut starts = [[0u32; 17]; FACE_GROUPS];
+        let counts: [(usize, usize, u32); 5] =
+            [(0, 2, 6), (1, 2, 6), (1, 3, 6), (4, 2, 6), (6, 3, 6)];
+        let mut at = 0;
+        for (g, group) in starts.iter_mut().enumerate() {
+            for (s, start) in group.iter_mut().enumerate() {
+                *start = at;
+                at += counts
+                    .iter()
+                    .filter(|c| (c.0, c.1) == (g, s) && s < 16)
+                    .map(|c| c.2)
+                    .sum::<u32>();
+            }
+        }
+        let mut planes = [[0.0f32; 16]; 6];
+        planes[0][2] = 40.0;
+        planes[1][2] = 41.0;
+        planes[1][3] = 50.0;
+        planes[4][2] = 3.0;
+        let b = ChunkBuffer {
+            vertices: 0..0,
+            first_index: 0,
+            index_count: 30,
+            sections: [0; 16],
+            facings: Some(Box::new(Facings { starts, planes })),
+            freed: Arc::default(),
+        };
+        let runs = |keep: &dyn Fn(i32) -> bool, eye: Option<[f32; 3]>| {
+            let mut v = Vec::new();
+            b.visible_runs(keep, eye, |r| v.push(r));
+            v
+        };
+        // Without an eye, all of it, in one run.
+        assert_eq!(runs(&|_| true, None), vec![0..30]);
+        // Above the up faces of section 2 only, east of the west face: the
+        // up faces of section 2 and the plant.
+        assert_eq!(runs(&|_| true, Some([8.0, 45.0, 8.0])), vec![6..12, 24..30]);
+        // Below everything, west of the west face: down and west faces, and
+        // the plant.
+        assert_eq!(runs(&|_| true, Some([1.0, 20.0, 8.0])), vec![0..6, 18..30]);
+        // Section 3 only.
+        assert_eq!(runs(&|s| s == 3, None), vec![12..18, 24..30]);
+        // Just behind a plane, within the margin, it is still drawn.
+        assert_eq!(
+            runs(&|s| s == 2, Some([3.002, 41.0 - 0.002, 8.0]))[..],
+            [6..12, 18..24]
+        );
     }
 }

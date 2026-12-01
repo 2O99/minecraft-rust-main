@@ -95,6 +95,13 @@ pub struct View {
 }
 
 impl View {
+    /// Where the eye is in the world: `origin` moved by the modelview's
+    /// own offset (the third-person camera's distance, view bobbing).
+    pub fn eye(&self) -> glam::DVec3 {
+        let offset = self.modelview.inverse().w_axis.truncate();
+        self.origin + offset.as_dvec3()
+    }
+
     /// The view of a plain first-person [`Camera`].
     pub fn from_camera(camera: &Camera, aspect: f32) -> Self {
         View {
@@ -265,14 +272,15 @@ struct IndexedDraw {
 }
 
 /// The draws of `b` (chunk `instance` of the frame's list) for its runs of
-/// sections `visible` keeps.
+/// sections `visible` keeps, and of quads facing `eye` (chunk-local).
 fn push_draws(
     b: &ChunkBuffer,
     instance: u32,
     visible: impl FnMut(i32) -> bool,
+    eye: Option<[f32; 3]>,
     out: &mut Vec<IndexedDraw>,
 ) {
-    b.visible_runs(visible, |r| {
+    b.visible_runs(visible, eye, |r| {
         out.push(IndexedDraw {
             index_count: r.end - r.start,
             instance_count: 1,
@@ -291,7 +299,7 @@ fn whole_draws<'a>(
     let mut draws = Vec::new();
     for (i, c) in chunks.iter().enumerate() {
         if let Some(b) = buffer(c) {
-            push_draws(b, i as u32, |_| true, &mut draws);
+            push_draws(b, i as u32, |_| true, None, &mut draws);
         }
     }
     PassDraws {
@@ -388,6 +396,10 @@ pub struct Renderer<'window> {
     /// The terrain's draws for `multi_draw_indexed_indirect`, while the
     /// device has it (`MCRS_NO_MULTI_DRAW` turns it off).
     indirect: Option<crate::frame_vertices::FrameVertices>,
+    /// The terrain's quads facing away from the eye are left out of the
+    /// draws ([`crate::mesh::Facings`]); `MCRS_NO_FACING_CULL` draws them
+    /// for the GPU to cull, as before.
+    facing_cull: bool,
     /// CheatBreaker's motion blur while it is on: the world pass draws
     /// into its scene.
     motion_blur: Option<crate::motion_blur::MotionBlur>,
@@ -735,6 +747,7 @@ impl<'window> Renderer<'window> {
                     wgpu::BufferUsages::INDIRECT,
                 )
             }),
+            facing_cull: std::env::var_os("MCRS_NO_FACING_CULL").is_none(),
             motion_blur: None,
         })
     }
@@ -878,17 +891,10 @@ impl<'window> Renderer<'window> {
         }
     }
 
-    /// Upload mesh geometry to the GPU (into the chunk arena). `None` for
-    /// an empty mesh. `sections` are the mesh's section ends
-    /// ([`crate::mesh::ChunkMesh::sections`]).
-    pub fn upload_chunk(
-        &mut self,
-        vertices: &[BlockVertex],
-        indices: &[u32],
-        sections: [u32; 16],
-    ) -> Option<ChunkBuffer> {
-        self.arena
-            .upload(&self.device, &self.queue, vertices, indices, sections)
+    /// Upload a mesh to the GPU (into the chunk arena). `None` for an empty
+    /// mesh.
+    pub fn upload_chunk(&mut self, mesh: &crate::mesh::ChunkMesh) -> Option<ChunkBuffer> {
+        self.arena.upload(&self.device, &self.queue, mesh)
     }
 
     /// Whether the terrain is drawn with one indirect call a pass.
@@ -1110,13 +1116,18 @@ impl<'window> Renderer<'window> {
         // RenderGlobal.clipRenderersByFrustum, by vanilla's 16-block
         // render chunks: a column's sections out of view are left out.
         let frustum = crate::frustum::Frustum::new(view);
+        // The quads facing away from the eye are left out too (where the
+        // mesh has them grouped by facing).
+        let eye = self.facing_cull.then(|| view.eye());
         let mut solid = PassDraws::default();
         let mut translucent = PassDraws::default();
         for (i, c) in chunks.iter().enumerate() {
             let visible = |sy| frustum.sees_section(c.pos.0, sy, c.pos.1);
+            let corner = glam::DVec3::new(c.pos.0 as f64 * 16.0, 0.0, c.pos.1 as f64 * 16.0);
+            let local = eye.map(|e| (e - corner).as_vec3().to_array());
             for (buf, out) in [(c.solid, &mut solid), (c.translucent, &mut translucent)] {
                 if let Some(b) = buf {
-                    push_draws(b, i as u32, visible, &mut out.draws);
+                    push_draws(b, i as u32, visible, local, &mut out.draws);
                 }
             }
         }

@@ -1582,12 +1582,8 @@ impl App {
             pos,
             ChunkGpu {
                 pos,
-                solid: renderer.upload_chunk(&m.solid.vertices, &m.solid.indices, m.solid.sections),
-                translucent: renderer.upload_chunk(
-                    &m.translucent.vertices,
-                    &m.translucent.indices,
-                    m.translucent.sections,
-                ),
+                solid: renderer.upload_chunk(&m.solid),
+                translucent: renderer.upload_chunk(&m.translucent),
                 special: m
                     .special
                     .iter()
