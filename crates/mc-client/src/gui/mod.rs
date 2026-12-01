@@ -212,6 +212,117 @@ pub struct Textures {
     item_sprites: crate::texture_animation::ItemSprites,
     /// The texels seen of each item texture, for the slabs drawn from it.
     opaque: HashMap<TextureId, std::sync::Arc<crate::render::items::OpaqueSpans>>,
+    /// Textures read and decoded ahead of their first use.
+    preload: Preload,
+}
+
+/// The textures [`Textures::start_preload`] reads ahead, by directory, the
+/// most wanted in a fight first.
+const PRELOAD_DIRS: [&str; 4] = [
+    "minecraft/textures/items/",
+    "minecraft/textures/models/armor/",
+    "minecraft/textures/particle/",
+    "minecraft/textures/misc/",
+];
+
+/// How much decoded RGBA [`Textures::start_preload`] holds at most (a 512x
+/// pack's items alone would take 300 MB).
+const PRELOAD_BUDGET: usize = 256 << 20;
+
+/// Textures read from the packs and decoded on a thread of their own, for
+/// [`Textures::get_sized`] to take: the first time one is drawn (a sword in
+/// a player's hand, a splash potion's particles in a fight) then costs its
+/// upload rather than unzipping and decoding a PNG during the frame.
+#[derive(Default)]
+struct Preload {
+    ready: std::sync::Arc<std::sync::Mutex<HashMap<String, Preloaded>>>,
+    /// Raised to stop the thread reading for packs no longer in use.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// A texture [`Preload`] decoded: its image, its `.mcmeta`, and for an
+/// item texture the texels seen.
+struct Preloaded {
+    image: image::RgbaImage,
+    meta: Option<Vec<u8>>,
+    spans: Option<crate::render::items::OpaqueSpans>,
+}
+
+impl Preload {
+    fn take(&self, resource: &str) -> Option<Preloaded> {
+        self.ready.lock().ok()?.remove(resource)
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        *self = Preload::default();
+    }
+}
+
+/// What [`Textures::get_sized`] needs of an item texture beyond its image:
+/// the texels seen, where its slabs can be cut to them.
+fn item_spans(
+    resource: &str,
+    image: &image::RgbaImage,
+    blur: bool,
+) -> Option<crate::render::items::OpaqueSpans> {
+    if blur || !resource.contains("/textures/items/") {
+        return None;
+    }
+    let (w, h) = image.dimensions();
+    crate::render::items::OpaqueSpans::new(w, h, image.as_raw())
+}
+
+/// The textures of `PRELOAD_DIRS` in the packs and the default resources,
+/// in that order of directories, each resource once.
+fn preload_list(assets: &Assets) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for dir in PRELOAD_DIRS {
+        let inner = dir.strip_prefix("minecraft/").unwrap_or(dir);
+        let mut here: Vec<String> = assets
+            .packs()
+            .iter()
+            .flat_map(|p| p.collect_files(inner, ".png"))
+            .map(|f| format!("minecraft/{f}"))
+            .chain(assets.list(dir).into_iter().filter(|f| f.ends_with(".png")))
+            .collect();
+        here.sort_by_key(|r| (!fight_texture(r), r.clone()));
+        for r in here {
+            if seen.insert(r.clone()) {
+                out.push(r);
+            }
+        }
+    }
+    out
+}
+
+/// Whether `resource` is among the textures seen first in a fight.
+fn fight_texture(resource: &str) -> bool {
+    let name = resource.rsplit('/').next().unwrap_or(resource);
+    [
+        "sword",
+        "potion",
+        "bow",
+        "arrow",
+        "apple",
+        "pearl",
+        "fishing",
+        "beef",
+        "porkchop",
+        "bread",
+        "carrot",
+        "potato",
+        "diamond_",
+        "iron_",
+        "chainmail",
+        "gold",
+        "leather",
+        "particles",
+        "glint",
+    ]
+    .iter()
+    .any(|k| name.contains(k))
 }
 
 impl Textures {
@@ -226,6 +337,50 @@ impl Textures {
         }
         self.item_sprites.clear();
         self.opaque.clear();
+        self.preload.stop();
+    }
+
+    /// Read and decode the item, armour, particle and misc textures of the
+    /// resource packs in use (and the default ones) on a thread of their
+    /// own, up to [`PRELOAD_BUDGET`], for [`Self::get_sized`] to take. A
+    /// preload for other packs stops.
+    pub fn start_preload(&mut self, assets: &Assets) {
+        self.preload.stop();
+        let ready = self.preload.ready.clone();
+        let stop = self.preload.stop.clone();
+        let assets = assets.clone();
+        let spawned = std::thread::Builder::new()
+            .name("texture preload".into())
+            .spawn(move || {
+                let start = std::time::Instant::now();
+                let mut bytes = 0usize;
+                let mut count = 0usize;
+                for resource in preload_list(&assets) {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) || bytes > PRELOAD_BUDGET {
+                        break;
+                    }
+                    let Ok(image) = assets.image(&resource) else {
+                        continue;
+                    };
+                    let meta = assets.metadata(&resource);
+                    let blur = meta.as_deref().is_some_and(|m| texture_metadata(m).0);
+                    let spans = item_spans(&resource, &image, blur);
+                    bytes += image.as_raw().len();
+                    count += 1;
+                    let Ok(mut ready) = ready.lock() else {
+                        break;
+                    };
+                    ready.insert(resource, Preloaded { image, meta, spans });
+                }
+                tracing::info!(
+                    "preloaded {count} textures ({} MB) in {:.0?}",
+                    bytes >> 20,
+                    start.elapsed()
+                );
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("texture preload: {e}");
+        }
     }
 
     /// The texels seen of item texture `id` ([`crate::render::items::OpaqueSpans`]),
@@ -295,10 +450,15 @@ impl Textures {
             return *t;
         }
         crate::frame_profile::note(|| format!("texture:{resource}"));
-        let t = match assets.image(resource) {
-            Ok(img) => {
+        let loaded = match self.preload.take(resource) {
+            Some(p) => Ok((p.image, p.meta, Some(p.spans))),
+            None => assets
+                .image(resource)
+                .map(|img| (img, assets.metadata(resource), None)),
+        };
+        let t = match loaded {
+            Ok((img, meta, spans)) => {
                 let (w, h) = img.dimensions();
-                let meta = assets.metadata(resource);
                 // An item texture that animates plays its strip.
                 self.item_sprites.register(resource, w, h, meta.as_deref());
                 // SimpleTexture.loadTexture: the "texture" metadata section.
@@ -314,10 +474,7 @@ impl Textures {
                 if clamp {
                     gpu.gui.set_clamp(gpu.device, id, true);
                 }
-                if !blur
-                    && resource.contains("/textures/items/")
-                    && let Some(spans) = crate::render::items::OpaqueSpans::new(w, h, img.as_raw())
-                {
+                if let Some(spans) = spans.unwrap_or_else(|| item_spans(resource, &img, blur)) {
                     self.opaque.insert(id, std::sync::Arc::new(spans));
                 }
                 (id, w, h)
@@ -737,6 +894,51 @@ mod tests {
         assert_eq!(r.mouse(854, 480, 0.0, 0.0), (0, 0));
         assert_eq!(r.mouse(854, 480, 853.0, 479.0), (426, 239));
         assert_eq!(r.mouse(854, 480, 427.0, 240.0), (213, 120));
+    }
+
+    #[test]
+    fn textures_are_preloaded_fight_ones_first() {
+        let root = std::env::temp_dir().join(format!("mcrs-preload-{}", std::process::id()));
+        let png = |path: &str, alpha: u8| {
+            let p = root.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            let mut img = image::RgbaImage::new(2, 2);
+            img.put_pixel(1, 0, image::Rgba([9, 9, 9, alpha]));
+            img.save(p).unwrap();
+        };
+        png("minecraft/textures/items/apple_core.png", 255);
+        png("minecraft/textures/items/blaze_rod.png", 255);
+        png("minecraft/textures/items/diamond_sword.png", 255);
+        png("minecraft/textures/particle/particles.png", 0);
+        png("minecraft/textures/blocks/stone.png", 255);
+        let assets = Assets::new(&root).unwrap();
+        assert_eq!(
+            preload_list(&assets),
+            [
+                "minecraft/textures/items/apple_core.png",
+                "minecraft/textures/items/diamond_sword.png",
+                "minecraft/textures/items/blaze_rod.png",
+                "minecraft/textures/particle/particles.png",
+            ]
+        );
+        let mut textures = Textures::default();
+        textures.start_preload(&assets);
+        let sword = "minecraft/textures/items/diamond_sword.png";
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let p = loop {
+            if let Some(p) = textures.preload.take(sword) {
+                break p;
+            }
+            assert!(std::time::Instant::now() < deadline, "never preloaded");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(p.image.dimensions(), (2, 2));
+        // An item: the texels seen, the one at column 1, row 0.
+        let spans = p.spans.expect("an item's spans");
+        assert_eq!(spans.frames(), 1);
+        // Taken once.
+        assert!(textures.preload.take(sword).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

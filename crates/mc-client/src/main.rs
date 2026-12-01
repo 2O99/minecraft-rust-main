@@ -2215,6 +2215,9 @@ impl App {
         if let Some(gui) = self.gui.as_mut() {
             self.textures.clear(gui);
         }
+        if let Some(a) = self.assets.as_ref() {
+            self.textures.start_preload(a);
+        }
         if let (Some(r), Some(gui), Some(assets)) = (
             self.renderer.as_ref(),
             self.gui.as_mut(),
@@ -4721,6 +4724,9 @@ impl ApplicationHandler for App {
                 &self.opts.game_dir,
                 &self.settings.resource_packs,
             ));
+        }
+        if let Some(a) = self.assets.as_ref() {
+            self.textures.start_preload(a);
         }
         if self.opts.screenshot.is_none() {
             self.audio = Audio::new(self.assets.as_ref());
