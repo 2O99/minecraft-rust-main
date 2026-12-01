@@ -34,8 +34,9 @@ rodio = { version = "0.21", default-features = false, features = ["playback", "v
 # ServerAddress's SRV lookup through the system resolver (dns.rs), HTTPS for
 # the account and session services (http.rs), DPAPI for saved tokens
 # (accounts.rs), the memory figures of CheatBreaker's Memory Usage mod, the
-# grabbed cursor LWJGL's look reads (mouse.rs), the clipboard
-# (clipboard.rs) and the ANSI code page Java's FileReader uses (charset.rs).
+# grabbed cursor LWJGL's look reads (mouse.rs), the mouse's raw input
+# (win_input.rs), the clipboard (clipboard.rs) and the ANSI code page Java's
+# FileReader uses (charset.rs).
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",
@@ -48,5 +49,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_Input",
     "Win32_UI_WindowsAndMessaging",
 ] }

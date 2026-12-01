@@ -51,6 +51,17 @@ impl Frustum {
         })
     }
 
+    /// Whether the 16-block section `sy` of chunk column `(cx, cz)` can be
+    /// in view: `WorldRenderer`'s box (its blocks grown by 6).
+    pub fn sees_section(&self, cx: i32, sy: i32, cz: i32) -> bool {
+        let (x, y, z) = (cx as f64 * 16.0, sy as f64 * 16.0, cz as f64 * 16.0);
+        let m = RENDERER_MARGIN;
+        self.intersects_box(
+            DVec3::new(x - m, y - m, z - m),
+            DVec3::new(x + 16.0 + m, y + 16.0 + m, z + 16.0 + m),
+        )
+    }
+
     /// Whether chunk column `(cx, cz)` can be in view: the box of its
     /// renderers, from the bottom of the world to the top.
     pub fn sees_column(&self, cx: i32, cz: i32) -> bool {

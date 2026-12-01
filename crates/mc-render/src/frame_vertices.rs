@@ -17,14 +17,21 @@ const MIN_CAPACITY: u64 = 64 * 1024;
 /// recorded from it.
 pub struct FrameVertices {
     label: &'static str,
+    usage: wgpu::BufferUsages,
     buffer: Option<wgpu::Buffer>,
     used: u64,
 }
 
 impl FrameVertices {
     pub fn new(label: &'static str) -> Self {
+        Self::with_usage(label, wgpu::BufferUsages::VERTEX)
+    }
+
+    /// For data read some other way than as vertices (`INDIRECT` draws).
+    pub fn with_usage(label: &'static str, usage: wgpu::BufferUsages) -> Self {
         FrameVertices {
             label,
+            usage,
             buffer: None,
             used: 0,
         }
@@ -50,7 +57,7 @@ impl FrameVertices {
             self.buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(self.label),
                 size: capacity,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: self.usage | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }));
             self.used = 0;

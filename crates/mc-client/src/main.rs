@@ -539,6 +539,13 @@ struct App {
     /// LWJGL's blank cursor for a grabbed mouse
     /// (`WindowsMouse.createBlankCursor`).
     blank_cursor: Option<winit::window::CustomCursor>,
+    /// Whether the event loop was last told to take the devices' raw
+    /// input, which only the look's device motion needs (`win_input.rs`).
+    device_events: Option<bool>,
+    /// The look the log last named: from raw input or from the cursor.
+    look_logged: Option<bool>,
+    /// When the last frame ended, for `MCRS_PROFILE`'s time between frames.
+    frame_end: Option<Instant>,
     frames: u32,
     fps_timer: Instant,
     /// `Minecraft.debugFPS`: frames in the last whole second.
@@ -887,6 +894,9 @@ impl App {
             cursor_motion: Default::default(),
             look_from_cursor: false,
             blank_cursor: None,
+            device_events: None,
+            look_logged: None,
+            frame_end: None,
             frames: 0,
             fps_timer: Instant::now(),
             fps: 0,
@@ -1554,7 +1564,7 @@ impl App {
         }
         self.meshing.remove(&done.pos);
         let r = self.radius();
-        let (Some(session), Some(renderer)) = (self.session.as_mut(), self.renderer.as_ref())
+        let (Some(session), Some(renderer)) = (self.session.as_mut(), self.renderer.as_mut())
         else {
             return false;
         };
@@ -1572,8 +1582,8 @@ impl App {
             pos,
             ChunkGpu {
                 pos,
-                solid: renderer.upload_chunk(&m.solid.vertices, &m.solid.indices),
-                translucent: renderer.upload_chunk(&m.translucent.vertices, &m.translucent.indices),
+                solid: renderer.upload_chunk(&m.solid),
+                translucent: renderer.upload_chunk(&m.translucent),
                 special: m
                     .special
                     .iter()
@@ -2204,6 +2214,9 @@ impl App {
         self.audio.reload(self.assets.as_ref());
         if let Some(gui) = self.gui.as_mut() {
             self.textures.clear(gui);
+        }
+        if let Some(a) = self.assets.as_ref() {
+            self.textures.start_preload(a);
         }
         if let (Some(r), Some(gui), Some(assets)) = (
             self.renderer.as_ref(),
@@ -3499,8 +3512,9 @@ impl App {
         self.resized(size.width, size.height);
         // Display.setVSyncEnabled(gameSettings.enableVsync).
         let vsync = self.settings.vsync;
+        let whole_frames = self.cb.global.bool(mc_client::cb::global::WHOLE_FRAMES);
         if let Some(r) = self.renderer.as_mut() {
-            r.set_vsync(vsync);
+            r.set_vsync(vsync, whole_frames);
         }
         println!(
             "display: {} {}x{}",
@@ -3643,6 +3657,18 @@ impl App {
                 .or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined));
             w.set_cursor_visible(false);
         }
+        mc_client::win_input::set_mouse_mode(true, !self.look_from_cursor);
+        if self.look_logged != Some(self.look_from_cursor) {
+            self.look_logged = Some(self.look_from_cursor);
+            println!(
+                "mouse: the look follows {}",
+                if self.look_from_cursor {
+                    "the cursor"
+                } else {
+                    "the device (raw input)"
+                }
+            );
+        }
     }
 
     /// `MouseHelper.ungrabMouseCursor`: the cursor goes to the middle of the
@@ -3654,6 +3680,7 @@ impl App {
         self.cursor_locked = false;
         self.look_motion = (0.0, 0.0);
         self.cursor_motion.forget();
+        mc_client::win_input::set_mouse_mode(false, false);
         let Some(w) = &self.window else { return };
         let foreground = if cfg!(windows) {
             mc_client::mouse::cursor_in_foreground(w).is_some()
@@ -3706,11 +3733,13 @@ impl App {
         }
         let size = w.inner_size();
         let centre = mc_client::mouse::centre(size.width, size.height);
-        if self.cursor_motion.needs_centring(centre)
-            && w.set_cursor_position(winit::dpi::PhysicalPosition::new(centre.0, centre.1))
+        if self.cursor_motion.needs_centring(centre) {
+            let _t = mc_client::frame_profile::start(mc_client::frame_profile::Span::Recentre);
+            if w.set_cursor_position(winit::dpi::PhysicalPosition::new(centre.0, centre.1))
                 .is_ok()
-        {
-            self.cursor_motion.put(centre);
+            {
+                self.cursor_motion.put(centre);
+            }
         }
     }
 
@@ -3720,6 +3749,13 @@ impl App {
     fn apply_mouse_look(&mut self) {
         if self.cursor_locked && self.look_from_cursor {
             self.read_cursor_motion();
+        }
+        // Raw Mouse Input on Windows: the reports read off the queue
+        // (`win_input.rs`).
+        let (rx, ry) = mc_client::win_input::take_raw_motion();
+        if self.cursor_locked && !self.look_from_cursor && self.focused {
+            self.look_motion.0 += rx;
+            self.look_motion.1 += ry;
         }
         let (dx, dy) = std::mem::take(&mut self.look_motion);
         self.frame_mouse = if self.focused && self.in_game_focus() {
@@ -4023,6 +4059,12 @@ impl App {
     /// (unless `draw` is false: a minimised window).
     fn run_frame(&mut self, event_loop: &ActiveEventLoop, draw: bool) {
         let started = Instant::now();
+        if let Some(end) = self.frame_end {
+            mc_client::frame_profile::record(
+                mc_client::frame_profile::Span::Pump,
+                started.duration_since(end),
+            );
+        }
         let dt = started.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = started;
         self.advance(dt * 1000.0);
@@ -4070,6 +4112,9 @@ impl App {
             self.last_chunk_updates = std::mem::take(&mut self.chunk_updates);
             self.fps_timer = Instant::now();
         }
+        if mc_client::frame_profile::enabled() {
+            self.frame_end = Some(Instant::now());
+        }
     }
 
     /// Render one frame (world, then the HUD and the current screen).
@@ -4100,13 +4145,20 @@ impl App {
         {
             self.resized(size.width, size.height);
         }
+        let whole_frames = self.cb.global.bool(mc_client::cb::global::WHOLE_FRAMES);
         let renderer = self.renderer.as_mut().ok_or("no renderer")?;
         // Display.setVSyncEnabled when the option changes.
-        renderer.set_vsync(vsync);
+        renderer.set_vsync(vsync, whole_frames);
         renderer.set_motion_blur(blur.is_some());
         let mut frame = if capture {
             renderer.begin_capture()
         } else {
+            // The input this frame is drawn from is at most a frame older
+            // than the one the GPU is on (none with VSync).
+            {
+                let _t = mc_client::frame_profile::start(mc_client::frame_profile::Span::Gpu);
+                renderer.wait_for_gpu(if vsync { 0 } else { 1 });
+            }
             let _t = mc_client::frame_profile::start(mc_client::frame_profile::Span::Acquire);
             renderer.begin_frame().map_err(|e| e.to_string())?
         };
@@ -4662,6 +4714,7 @@ impl ApplicationHandler for App {
             size.width.max(1),
             size.height.max(1),
             self.settings.vsync,
+            self.cb.global.bool(mc_client::cb::global::WHOLE_FRAMES),
         ))
         .expect("failed to initialise the renderer");
         println!(
@@ -4680,6 +4733,9 @@ impl ApplicationHandler for App {
                 &self.opts.game_dir,
                 &self.settings.resource_packs,
             ));
+        }
+        if let Some(a) = self.assets.as_ref() {
+            self.textures.start_preload(a);
         }
         if self.opts.screenshot.is_none() {
             self.audio = Audio::new(self.assets.as_ref());
@@ -4797,6 +4853,19 @@ impl ApplicationHandler for App {
         // the connection) without drawing, a frame each few milliseconds.
         let minimized = window.is_minimized() == Some(true);
         self.leave_unfocused_fullscreen();
+        // On Windows, the devices' raw input only while the look takes their
+        // motion: a fast mouse's reports otherwise fill the time between
+        // frames (`win_input.rs`). Elsewhere as winit has it (on X11 a
+        // change would only be taken up at the next change of focus).
+        let device_events = !cfg!(windows) || (self.cursor_locked && !self.look_from_cursor);
+        if self.device_events != Some(device_events) {
+            self.device_events = Some(device_events);
+            event_loop.listen_device_events(if device_events {
+                winit::event_loop::DeviceEvents::WhenFocused
+            } else {
+                winit::event_loop::DeviceEvents::Never
+            });
+        }
         self.run_frame(event_loop, !minimized);
         event_loop.set_control_flow(if minimized {
             winit::event_loop::ControlFlow::wait_duration(Duration::from_millis(5))
@@ -4806,6 +4875,7 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let _t = mc_client::frame_profile::start(mc_client::frame_profile::Span::Input);
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => self.resized(size.width, size.height),
@@ -4901,6 +4971,7 @@ impl ApplicationHandler for App {
         _id: winit::event::DeviceId,
         event: DeviceEvent,
     ) {
+        let _t = mc_client::frame_profile::start(mc_client::frame_profile::Span::Input);
         // Where the look can't follow the cursor: the device's motion, for
         // the next frame's look.
         if let DeviceEvent::MouseMotion { delta } = event
@@ -4962,7 +5033,17 @@ fn main() {
     mc_client::cpu_profile::install(opts.cpu_profile);
     mc_client::memory::install(opts.max_memory_mb);
     install_crash_report(&opts.game_dir);
-    let event_loop = EventLoop::new().expect("failed to create event loop");
+    // On Windows the mouse's messages go through `win_input::hook` first.
+    #[cfg(windows)]
+    let event_loop = {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        EventLoop::builder()
+            .with_msg_hook(mc_client::win_input::hook)
+            .build()
+    };
+    #[cfg(not(windows))]
+    let event_loop = EventLoop::new();
+    let event_loop = event_loop.expect("failed to create event loop");
     let mut app = App::new(opts);
     event_loop.run_app(&mut app).expect("event loop failed");
     // Minecraft.shutdownMinecraftApplet: CheatBreaker's config.

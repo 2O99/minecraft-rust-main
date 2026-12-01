@@ -22,6 +22,9 @@ pub mod sky;
 pub mod tile_entity;
 pub mod weather;
 
+#[cfg(test)]
+mod fight_bench;
+
 use crate::assets::Assets;
 use crate::entity::Entity;
 use crate::entity::projectile::Projectile;
@@ -68,6 +71,48 @@ pub struct RenderCtx<'a> {
     pub others: std::collections::HashMap<String, crate::cb::cosmetics::Worn>,
 }
 
+/// The lightmap colours [`RenderCtx::light`] has worked out, for the
+/// settings in `key` (sun brightness, gamma, lightning flash, night vision).
+struct LightmapCache {
+    key: Option<[u32; 4]>,
+    /// One bit for each `(block, sky)` pair in `rgb`.
+    known: [u64; 4],
+    rgb: [[f32; 3]; 256],
+}
+
+thread_local! {
+    static LIGHTMAP: std::cell::RefCell<LightmapCache> = const {
+        std::cell::RefCell::new(LightmapCache {
+            key: None,
+            known: [0; 4],
+            rgb: [[0.0; 3]; 256],
+        })
+    };
+}
+
+/// [`lightmap_rgb_flash`] through [`LIGHTMAP`].
+fn cached_light(light: (u8, u8), sun: f32, gamma: f32, flash: bool, night_vision: f32) -> [f32; 3] {
+    let (block, sky) = (light.0.min(15), light.1.min(15));
+    let key = [
+        sun.to_bits(),
+        gamma.to_bits(),
+        flash as u32,
+        night_vision.to_bits(),
+    ];
+    LIGHTMAP.with_borrow_mut(|m| {
+        if m.key != Some(key) {
+            m.key = Some(key);
+            m.known = [0; 4];
+        }
+        let i = block as usize * 16 + sky as usize;
+        if m.known[i / 64] & (1 << (i % 64)) == 0 {
+            m.known[i / 64] |= 1 << (i % 64);
+            m.rgb[i] = lightmap_rgb_flash(block, sky, sun, gamma, flash, night_vision);
+        }
+        m.rgb[i]
+    })
+}
+
 impl RenderCtx<'_> {
     /// `TextureManager.bindTexture(new ResourceLocation(path))`
     pub fn texture(&mut self, resource: &str) -> (TextureId, u32, u32) {
@@ -87,10 +132,13 @@ impl RenderCtx<'_> {
 
     /// The lightmap colour for a `(block, sky)` light pair
     /// (`OpenGlHelper.setLightmapTextureCoords`).
+    ///
+    /// Each pair is worked out once for the lightmap's settings of the
+    /// moment: every particle asks for four of them each frame (a fight's
+    /// crits number in the hundreds), nearly always the same few.
     pub fn light(&self, light: (u8, u8)) -> [f32; 3] {
-        lightmap_rgb_flash(
-            light.0,
-            light.1,
+        cached_light(
+            light,
             self.sun_brightness,
             self.gamma,
             self.sky_flash,
@@ -664,6 +712,39 @@ pub(crate) fn no_cull(base: TessState) -> TessState {
 mod tests {
     use super::*;
     use mc_render::camera::Camera;
+
+    #[test]
+    fn the_lightmap_cache_follows_the_settings() {
+        let at = |sun: f32, gamma: f32, flash: bool, nv: f32| {
+            let mut out = Vec::new();
+            for block in [0u8, 7, 15, 20] {
+                for sky in [0u8, 3, 15] {
+                    out.push((
+                        light_of(sun, gamma, flash, nv, (block, sky)),
+                        lightmap_rgb_flash(block, sky, sun, gamma, flash, nv),
+                    ));
+                }
+            }
+            out
+        };
+        for (sun, gamma, flash, nv) in [
+            (1.0, 0.0, false, 0.0),
+            (0.2, 0.0, false, 0.0),
+            (0.2, 1.0, false, 0.0),
+            (0.2, 1.0, true, 0.0),
+            (0.2, 1.0, true, 0.7),
+            (1.0, 0.0, false, 0.0),
+        ] {
+            for (cached, direct) in at(sun, gamma, flash, nv) {
+                assert_eq!(cached, direct);
+            }
+        }
+    }
+
+    /// [`RenderCtx::light`] without a whole render context.
+    fn light_of(sun: f32, gamma: f32, flash: bool, nv: f32, l: (u8, u8)) -> [f32; 3] {
+        cached_light(l, sun, gamma, flash, nv)
+    }
 
     #[test]
     fn entities_out_of_the_frustum_are_not_drawn() {

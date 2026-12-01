@@ -95,6 +95,13 @@ pub struct View {
 }
 
 impl View {
+    /// Where the eye is in the world: `origin` moved by the modelview's
+    /// own offset (the third-person camera's distance, view bobbing).
+    pub fn eye(&self) -> glam::DVec3 {
+        let offset = self.modelview.inverse().w_axis.truncate();
+        self.origin + offset.as_dvec3()
+    }
+
     /// The view of a plain first-person [`Camera`].
     pub fn from_camera(camera: &Camera, aspect: f32) -> Self {
         View {
@@ -250,11 +257,64 @@ impl Uniforms {
 }
 
 /// One uploaded mesh.
-#[derive(Debug)]
-pub struct ChunkBuffer {
-    pub vertex_buffer: wgpu::Buffer,
-    pub index_buffer: wgpu::Buffer,
-    pub index_count: u32,
+pub use crate::chunk_arena::ChunkBuffer;
+
+/// `DrawIndexedIndirectArgs`: one terrain draw, as the GPU reads it from
+/// an indirect buffer.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+struct IndexedDraw {
+    index_count: u32,
+    instance_count: u32,
+    first_index: u32,
+    base_vertex: i32,
+    first_instance: u32,
+}
+
+/// The draws of `b` (chunk `instance` of the frame's list) for its runs of
+/// sections `visible` keeps, and of quads facing `eye` (chunk-local).
+fn push_draws(
+    b: &ChunkBuffer,
+    instance: u32,
+    visible: impl FnMut(i32) -> bool,
+    eye: Option<[f32; 3]>,
+    out: &mut Vec<IndexedDraw>,
+) {
+    b.visible_runs(visible, eye, |r| {
+        out.push(IndexedDraw {
+            index_count: r.end - r.start,
+            instance_count: 1,
+            first_index: b.first_index + r.start,
+            base_vertex: b.vertices.start as i32,
+            first_instance: instance,
+        })
+    });
+}
+
+/// Every chunk's whole mesh in one pass, drawn one by one.
+fn whole_draws<'a>(
+    chunks: &[DrawChunk<'a>],
+    buffer: impl Fn(&DrawChunk<'a>) -> Option<&'a ChunkBuffer>,
+) -> PassDraws {
+    let mut draws = Vec::new();
+    for (i, c) in chunks.iter().enumerate() {
+        if let Some(b) = buffer(c) {
+            push_draws(b, i as u32, |_| true, None, &mut draws);
+        }
+    }
+    PassDraws {
+        draws,
+        indirect: None,
+    }
+}
+
+/// The terrain draws of one pass for a frame.
+#[derive(Debug, Clone, Default)]
+struct PassDraws {
+    draws: Vec<IndexedDraw>,
+    /// Where `draws` were written in the indirect buffer, when they are
+    /// drawn with one `multi_draw_indexed_indirect`.
+    indirect: Option<std::ops::Range<u64>>,
 }
 
 /// A chunk column to draw: its position and its two passes.
@@ -271,6 +331,9 @@ pub struct DrawChunk<'a> {
 pub struct WorldPrep {
     /// The chunks' offsets in `instances`.
     instances: Option<std::ops::Range<u64>>,
+    /// Pass 0's and pass 1's draws: the sections in view of each chunk.
+    solid: PassDraws,
+    translucent: PassDraws,
 }
 
 /// An in-progress frame.
@@ -323,9 +386,22 @@ pub struct Renderer<'window> {
     pub world: WorldParams,
     /// Present modes the surface supports.
     present_modes: Vec<wgpu::PresentMode>,
+    /// The frames handed to the GPU, for [`Self::wait_for_gpu`].
+    in_flight: InFlight<wgpu::SubmissionIndex>,
+    /// `MCRS_NO_GPU_WAIT` leaves [`Self::wait_for_gpu`] out.
+    gpu_wait: bool,
     /// The frame's chunk offsets, and what was last written there.
     instances: crate::frame_vertices::FrameVertices,
     last_instances: Option<(Vec<ChunkInstance>, std::ops::Range<u64>)>,
+    /// Every chunk mesh, in two shared buffers.
+    arena: crate::chunk_arena::ChunkArena,
+    /// The terrain's draws for `multi_draw_indexed_indirect`, while the
+    /// device has it (`MCRS_NO_MULTI_DRAW` turns it off).
+    indirect: Option<crate::frame_vertices::FrameVertices>,
+    /// The terrain's quads facing away from the eye are left out of the
+    /// draws ([`crate::mesh::Facings`]); `MCRS_NO_FACING_CULL` draws them
+    /// for the GPU to cull, as before.
+    facing_cull: bool,
     /// CheatBreaker's motion blur while it is on: the world pass draws
     /// into its scene.
     motion_blur: Option<crate::motion_blur::MotionBlur>,
@@ -344,20 +420,80 @@ fn backend_order() -> Vec<wgpu::Backends> {
 }
 
 /// The present mode for `Display.setVSyncEnabled(vsync)`: with VSync off the
-/// frame rate is not tied to the display. `Mailbox` first: frames still
-/// render as fast as they come, but the display (and a recorder capturing
-/// it, such as OBS's game capture) only ever gets whole ones; `Immediate`
-/// swaps mid-scanout, which at thousands of frames a second tears every
-/// recorded frame. `Fifo` is always supported.
-fn present_mode(supported: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
+/// frame rate is not tied to the display. `Immediate` first, as wgpu's
+/// `AutoNoVsync` orders them: each frame goes to the display as soon as it
+/// is drawn, tearing where the display is midway through the last one.
+/// `Mailbox` only ever shows whole frames, which a recorder capturing the
+/// screen may want; it comes first with `whole_frames`. `Fifo` is always
+/// supported.
+fn present_mode(
+    supported: &[wgpu::PresentMode],
+    vsync: bool,
+    whole_frames: bool,
+) -> wgpu::PresentMode {
+    use wgpu::PresentMode::{Immediate, Mailbox};
     if !vsync {
-        for mode in [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate] {
+        let order = if whole_frames {
+            [Mailbox, Immediate]
+        } else {
+            [Immediate, Mailbox]
+        };
+        for mode in order {
             if supported.contains(&mode) {
                 return mode;
             }
         }
     }
     wgpu::PresentMode::Fifo
+}
+
+/// The frames the surface may queue ahead of the display: one with VSync,
+/// so a frame shows at the refresh after the input it was drawn from, two
+/// without.
+fn frame_latency(vsync: bool) -> u32 {
+    if vsync { 1 } else { 2 }
+}
+
+/// The last frames handed to the GPU, oldest first. The GPU finishes them
+/// in order, so waiting for one waits for those before it too.
+#[derive(Debug)]
+struct InFlight<T> {
+    frames: std::collections::VecDeque<T>,
+}
+
+impl<T> Default for InFlight<T> {
+    fn default() -> Self {
+        Self {
+            frames: std::collections::VecDeque::with_capacity(Self::CAP),
+        }
+    }
+}
+
+impl<T> InFlight<T> {
+    /// More than a few are never waited for: the oldest are let go.
+    const CAP: usize = 8;
+
+    fn push(&mut self, frame: T) {
+        if self.frames.len() == Self::CAP {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(frame);
+    }
+
+    /// Lets go of all but the last `keep` frames, and gives the newest of
+    /// those let go: once it is done, at most `keep` are left to the GPU.
+    fn beyond(&mut self, keep: usize) -> Option<T> {
+        let mut newest = None;
+        while self.frames.len() > keep {
+            newest = self.frames.pop_front();
+        }
+        newest
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.frames.len()
+    }
 }
 
 /// A submitted frame: an on-screen one still to be presented, or a
@@ -384,6 +520,7 @@ impl<'window> Renderer<'window> {
         width: u32,
         height: u32,
         vsync: bool,
+        whole_frames: bool,
     ) -> Result<Self, RenderError> {
         let mut picked = None;
         let mut surface_error = None;
@@ -415,11 +552,21 @@ impl<'window> Renderer<'window> {
             return Err(surface_error.map_or(RenderError::NoAdapter, RenderError::Surface));
         };
 
+        // The whole terrain pass in one call, where the GPU can take the
+        // chunk offsets' instance from the indirect buffer.
+        let indirect_features =
+            wgpu::Features::MULTI_DRAW_INDIRECT | wgpu::Features::INDIRECT_FIRST_INSTANCE;
+        let multi_draw = adapter.features().contains(indirect_features)
+            && std::env::var_os("MCRS_NO_MULTI_DRAW").is_none();
         let (device, queue) = adapter
             .request_device(
                 &wgpu::DeviceDescriptor {
                     label: Some("mc-render device"),
-                    required_features: wgpu::Features::empty(),
+                    required_features: if multi_draw {
+                        indirect_features
+                    } else {
+                        wgpu::Features::empty()
+                    },
                     required_limits: wgpu::Limits::default(),
                 },
                 None,
@@ -453,10 +600,10 @@ impl<'window> Renderer<'window> {
             format,
             width: width.max(1),
             height: height.max(1),
-            present_mode: present_mode(&surface_caps.present_modes, vsync),
+            present_mode: present_mode(&surface_caps.present_modes, vsync, whole_frames),
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: Vec::new(),
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: frame_latency(vsync),
         };
         surface.configure(&device, &config);
 
@@ -634,18 +781,45 @@ impl<'window> Renderer<'window> {
             sampler,
             world: WorldParams::default(),
             present_modes: surface_caps.present_modes.clone(),
+            in_flight: InFlight::default(),
+            gpu_wait: std::env::var_os("MCRS_NO_GPU_WAIT").is_none(),
             instances: crate::frame_vertices::FrameVertices::new("chunk instances"),
             last_instances: None,
+            arena: crate::chunk_arena::ChunkArena::new(),
+            indirect: multi_draw.then(|| {
+                crate::frame_vertices::FrameVertices::with_usage(
+                    "terrain draws",
+                    wgpu::BufferUsages::INDIRECT,
+                )
+            }),
+            facing_cull: std::env::var_os("MCRS_NO_FACING_CULL").is_none(),
             motion_blur: None,
         })
     }
 
-    /// `Display.setVSyncEnabled`
-    pub fn set_vsync(&mut self, vsync: bool) {
-        let mode = present_mode(&self.present_modes, vsync);
+    /// `Display.setVSyncEnabled`; with VSync off, `whole_frames` shows only
+    /// whole frames (see [`present_mode`]).
+    pub fn set_vsync(&mut self, vsync: bool, whole_frames: bool) {
+        let mode = present_mode(&self.present_modes, vsync, whole_frames);
         if mode != self.config.present_mode {
             self.config.present_mode = mode;
+            self.config.desired_maximum_frame_latency = frame_latency(vsync);
             self.surface.configure(&self.device, &self.config);
+        }
+    }
+
+    /// Before a frame is begun: waits until at most `keep` of the frames
+    /// handed to the GPU are unfinished, so the frame is drawn from input
+    /// read no more than `keep` frames before the GPU gets to it, rather
+    /// than the several the surface would let pile up. With VSync, `0`:
+    /// the frame is begun with the GPU idle.
+    pub fn wait_for_gpu(&mut self, keep: usize) {
+        if !self.gpu_wait {
+            return;
+        }
+        if let Some(frame) = self.in_flight.beyond(keep) {
+            self.device
+                .poll(wgpu::Maintain::WaitForSubmissionIndex(frame));
         }
     }
 
@@ -779,32 +953,15 @@ impl<'window> Renderer<'window> {
         }
     }
 
-    /// Upload mesh geometry to the GPU. `None` for an empty mesh.
-    pub fn upload_chunk(&self, vertices: &[BlockVertex], indices: &[u32]) -> Option<ChunkBuffer> {
-        if vertices.is_empty() || indices.is_empty() {
-            return None;
-        }
-        let vertex_buffer = wgpu::util::DeviceExt::create_buffer_init(
-            &self.device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("chunk vertices"),
-                contents: bytemuck::cast_slice(vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        );
-        let index_buffer = wgpu::util::DeviceExt::create_buffer_init(
-            &self.device,
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("chunk indices"),
-                contents: bytemuck::cast_slice(indices),
-                usage: wgpu::BufferUsages::INDEX,
-            },
-        );
-        Some(ChunkBuffer {
-            vertex_buffer,
-            index_buffer,
-            index_count: indices.len() as u32,
-        })
+    /// Upload a mesh to the GPU (into the chunk arena). `None` for an empty
+    /// mesh.
+    pub fn upload_chunk(&mut self, mesh: &crate::mesh::ChunkMesh) -> Option<ChunkBuffer> {
+        self.arena.upload(&self.device, &self.queue, mesh)
+    }
+
+    /// Whether the terrain is drawn with one indirect call a pass.
+    pub fn multi_draw(&self) -> bool {
+        self.indirect.is_some()
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -926,6 +1083,9 @@ impl<'window> Renderer<'window> {
     fn start_frame(&mut self) {
         self.instances.start_frame();
         self.last_instances = None;
+        if let Some(i) = self.indirect.as_mut() {
+            i.start_frame();
+        }
     }
 
     /// The chunks' offsets from the camera, written for this frame (once
@@ -1014,8 +1174,40 @@ impl<'window> Renderer<'window> {
         let uniforms = Uniforms::from_view(view, atlas, &self.world);
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        let instances = self.chunk_instances(view, chunks);
+        // RenderGlobal.clipRenderersByFrustum, by vanilla's 16-block
+        // render chunks: a column's sections out of view are left out.
+        let frustum = crate::frustum::Frustum::new(view);
+        // The quads facing away from the eye are left out too (where the
+        // mesh has them grouped by facing).
+        let eye = self.facing_cull.then(|| view.eye());
+        let mut solid = PassDraws::default();
+        let mut translucent = PassDraws::default();
+        for (i, c) in chunks.iter().enumerate() {
+            let visible = |sy| frustum.sees_section(c.pos.0, sy, c.pos.1);
+            let corner = glam::DVec3::new(c.pos.0 as f64 * 16.0, 0.0, c.pos.1 as f64 * 16.0);
+            let local = eye.map(|e| (e - corner).as_vec3().to_array());
+            for (buf, out) in [(c.solid, &mut solid), (c.translucent, &mut translucent)] {
+                if let Some(b) = buf {
+                    push_draws(b, i as u32, visible, local, &mut out.draws);
+                }
+            }
+        }
+        if let Some(indirect) = self.indirect.as_mut() {
+            for pass in [&mut solid, &mut translucent] {
+                if !pass.draws.is_empty() {
+                    pass.indirect = Some(indirect.push(
+                        &self.device,
+                        &self.queue,
+                        bytemuck::cast_slice(&pass.draws),
+                    ));
+                }
+            }
+        }
         WorldPrep {
-            instances: self.chunk_instances(view, chunks),
+            instances,
+            solid,
+            translucent,
         }
     }
 
@@ -1109,9 +1301,9 @@ impl<'window> Renderer<'window> {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         prep: &WorldPrep,
-        chunks: &[DrawChunk<'a>],
+        _chunks: &[DrawChunk<'a>],
     ) {
-        self.record_chunks(pass, prep, chunks, &self.solid_pipeline, |c| c.solid);
+        self.record_chunks(pass, prep, &prep.solid, &self.solid_pipeline);
     }
 
     /// Terrain pass 1 in the world's pass (see
@@ -1120,21 +1312,23 @@ impl<'window> Renderer<'window> {
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         prep: &WorldPrep,
-        chunks: &[DrawChunk<'a>],
+        _chunks: &[DrawChunk<'a>],
     ) {
-        self.record_chunks(pass, prep, chunks, &self.translucent_pipeline, |c| {
-            c.translucent
-        });
+        self.record_chunks(pass, prep, &prep.translucent, &self.translucent_pipeline);
     }
 
+    /// One pass's terrain: the arena's buffers bound once, then one
+    /// indirect call, or a draw for each run of sections in view.
     fn record_chunks<'a>(
         &'a self,
         pass: &mut wgpu::RenderPass<'a>,
         prep: &WorldPrep,
-        chunks: &[DrawChunk<'a>],
+        draws: &PassDraws,
         pipeline: &'a wgpu::RenderPipeline,
-        buffer: impl Fn(&DrawChunk<'a>) -> Option<&'a ChunkBuffer>,
     ) {
+        if draws.draws.is_empty() {
+            return;
+        }
         let (Some(range), Some(instances), Some(bind_group)) = (
             prep.instances.clone(),
             self.instances.buffer(),
@@ -1145,12 +1339,32 @@ impl<'window> Renderer<'window> {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_vertex_buffer(1, instances.slice(range));
-        for (i, chunk) in chunks.iter().enumerate() {
-            let Some(buf) = buffer(chunk) else { continue };
-            let i = i as u32;
-            pass.set_vertex_buffer(0, buf.vertex_buffer.slice(..));
-            pass.set_index_buffer(buf.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..buf.index_count, 0, i..i + 1);
+        self.record_draws(pass, draws);
+    }
+
+    /// `draws` with the arena bound (and the pipeline, bind group and
+    /// instances set by the caller).
+    fn record_draws<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, draws: &PassDraws) {
+        let (Some(vertices), Some(indices)) =
+            (self.arena.vertex_buffer(), self.arena.index_buffer())
+        else {
+            return;
+        };
+        pass.set_vertex_buffer(0, vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        if let (Some(range), Some(buffer)) = (
+            draws.indirect.clone(),
+            self.indirect.as_ref().and_then(|i| i.buffer()),
+        ) {
+            pass.multi_draw_indexed_indirect(buffer, range.start, draws.draws.len() as u32);
+            return;
+        }
+        for d in &draws.draws {
+            pass.draw_indexed(
+                d.first_index..d.first_index + d.index_count,
+                d.base_vertex,
+                d.first_instance..d.first_instance + 1,
+            );
         }
     }
 
@@ -1220,13 +1434,8 @@ impl<'window> Renderer<'window> {
         };
         pass.set_pipeline(&self.solid_pipeline);
         pass.set_vertex_buffer(1, instances.slice(range));
-        for (i, chunk) in chunks.iter().enumerate() {
-            let Some(buf) = chunk.solid else { continue };
-            let i = i as u32;
-            pass.set_vertex_buffer(0, buf.vertex_buffer.slice(..));
-            pass.set_index_buffer(buf.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..buf.index_count, 0, i..i + 1);
-        }
+        let draws = whole_draws(chunks, |c| c.solid);
+        self.record_draws(&mut pass, &draws);
     }
 
     /// Terrain pass 1 (`renderAllSortedRenderers(1, …)`): water, ice and
@@ -1265,15 +1474,8 @@ impl<'window> Renderer<'window> {
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_pipeline(&self.translucent_pipeline);
         pass.set_vertex_buffer(1, instances.slice(range));
-        for (i, chunk) in chunks.iter().enumerate() {
-            let Some(buf) = chunk.translucent else {
-                continue;
-            };
-            let i = i as u32;
-            pass.set_vertex_buffer(0, buf.vertex_buffer.slice(..));
-            pass.set_index_buffer(buf.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..buf.index_count, 0, i..i + 1);
-        }
+        let draws = whole_draws(chunks, |c| c.translucent);
+        self.record_draws(&mut pass, &draws);
     }
 
     /// Submit the frame. On-screen frames are presented and return `None`;
@@ -1294,7 +1496,8 @@ impl<'window> Renderer<'window> {
         } = frame;
         match target {
             FrameTarget::Surface(tex) => {
-                self.queue.submit(std::iter::once(encoder.finish()));
+                let frame = self.queue.submit(std::iter::once(encoder.finish()));
+                self.in_flight.push(frame);
                 Submitted(Some(tex), None)
             }
             FrameTarget::Capture(texture) => {
@@ -1479,14 +1682,55 @@ mod shader_tests {
 
 #[cfg(test)]
 mod present_mode_tests {
-    use super::present_mode;
+    use super::{InFlight, frame_latency, present_mode};
     use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
 
     #[test]
-    fn whole_frames_first_with_vsync_off() {
-        assert_eq!(present_mode(&[Fifo, Immediate, Mailbox], false), Mailbox);
-        assert_eq!(present_mode(&[Fifo, Immediate], false), Immediate);
-        assert_eq!(present_mode(&[Fifo], false), Fifo);
-        assert_eq!(present_mode(&[Fifo, Immediate, Mailbox], true), Fifo);
+    fn frames_go_out_as_soon_as_drawn_with_vsync_off() {
+        assert_eq!(
+            present_mode(&[Fifo, Immediate, Mailbox], false, false),
+            Immediate
+        );
+        assert_eq!(present_mode(&[Fifo, Mailbox], false, false), Mailbox);
+        assert_eq!(present_mode(&[Fifo], false, false), Fifo);
+        assert_eq!(present_mode(&[Fifo, Immediate, Mailbox], true, false), Fifo);
+        // Whole frames, for a recorder.
+        assert_eq!(
+            present_mode(&[Fifo, Immediate, Mailbox], false, true),
+            Mailbox
+        );
+        assert_eq!(present_mode(&[Fifo, Immediate], false, true), Immediate);
+        assert_eq!(present_mode(&[Fifo, Immediate, Mailbox], true, true), Fifo);
+    }
+
+    #[test]
+    fn vsync_queues_one_frame_ahead_of_the_display() {
+        assert_eq!(frame_latency(true), 1);
+        assert_eq!(frame_latency(false), 2);
+    }
+
+    #[test]
+    fn the_frames_beyond_those_kept_are_waited_for_newest_first() {
+        let mut f = InFlight::default();
+        assert_eq!(f.beyond(1), None);
+        f.push(1);
+        assert_eq!(f.beyond(1), None);
+        f.push(2);
+        f.push(3);
+        // Waiting for 2 waits for 1 too: the GPU finishes them in order.
+        assert_eq!(f.beyond(1), Some(2));
+        assert_eq!(f.beyond(1), None);
+        assert_eq!(f.beyond(0), Some(3));
+        assert_eq!(f.beyond(0), None);
+    }
+
+    #[test]
+    fn only_the_last_frames_are_remembered() {
+        let mut f = InFlight::default();
+        for i in 0..20 {
+            f.push(i);
+        }
+        assert_eq!(f.len(), InFlight::<u32>::CAP);
+        assert_eq!(f.beyond(0), Some(19));
     }
 }

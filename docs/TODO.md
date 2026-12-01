@@ -8,6 +8,42 @@ investigation. What works today, by category, is in
 
 ## Done
 
+### Terrain in one buffer and one call (2026-12-01)
+
+- [x] **Chunk arena** (`mc-render::chunk_arena`): every chunk mesh is a
+      range of two shared buffers instead of two buffers of its own, so an
+      upload creates no buffer and the terrain binds its buffers once a pass.
+- [x] **One indirect call a pass** (`multi_draw_indexed_indirect`) where the
+      device has `MULTI_DRAW_INDIRECT` and `INDIRECT_FIRST_INSTANCE`;
+      `MCRS_NO_MULTI_DRAW=1` draws them one by one.
+- [x] **Sections out of view** are left out, as `clipRenderersByFrustum` does
+      with vanilla's 16-block render chunks (`ChunkMesh::sections`).
+- [x] The installed client is `client\javaw.exe` on Windows, the process name
+      ExitLag looks for.
+
+Captures of `creativetest` from four angles are identical to before, pixel for
+pixel (lavapipe).
+
+### Frame time in a fight, again (2026-12-01)
+
+Measured with `render::fight_bench` (an ignored test: two players in
+enchanted diamond armour with Sharpness swords, hurt, among crit sparks,
+drawn into a `Tess` and recorded on a lavapipe device; `cargo test
+--release -p mc-client --lib fight_bench -- --ignored --nocapture`,
+`MCRS_FIGHT_RECORD=1` to also upload and record, `MCRS_FIGHT_PLAYERS=n`).
+The scene went from ~54 to ~38 µs a frame, the whole frame's part from
+~165 to ~130 µs (cloud CPU, noisy).
+
+- [x] **A biped is built once**: `ModelBiped::with_texture` copies a model
+      made the first time (each player needed five a frame, with 45
+      allocations), and a part's boxes sit inline (`SmallVec`).
+- [x] **Armor textures** are named without `format!`; a player's cosmetics
+      key is only worked out while shared cosmetics are known.
+- [x] **Lightmap colours** are cached per `(block, sky)` pair for the
+      frame's settings (each particle asked for four).
+- [x] **`TessRenderer::record`** sets a pipeline or texture only when it
+      changes.
+
 ### Frame time in a fight (2026-11-18)
 
 Measured with a sampling profiler on the game thread in a 1v1 with

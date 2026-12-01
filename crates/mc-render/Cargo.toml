@@ -17,6 +17,7 @@ glam = { version = "0.29", features = ["bytemuck"] }
 tracing.workspace = true
 raw-window-handle = "0.6"
 fontdue = "0.9"
+smallvec.workspace = true
 
 [dev-dependencies]
 naga = { version = "0.20", features = ["wgsl-in"] }

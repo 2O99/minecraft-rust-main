@@ -42,6 +42,7 @@ pub mod skins;
 pub mod texture_animation;
 pub mod ticks;
 pub mod weather;
+pub mod win_input;
 pub mod workers;
 pub mod world_stream;
 pub mod world_view;
