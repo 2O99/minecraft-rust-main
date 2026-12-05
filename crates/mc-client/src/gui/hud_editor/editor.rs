@@ -2135,7 +2135,16 @@ impl Screen for HudLayoutEditorGui {
     fn key_typed(&mut self, ctx: &mut Ctx, _key: Key, ch: Option<char>) -> Action {
         let g = Geo::of(ctx);
         let n = ctx.key_code;
-        let action = self.key_with(&mut Io::of(ctx), &g, n);
+        // While the Mods panel's search field takes the keys, only Escape
+        // reaches the editor's shortcuts (Ctrl+A selects the typed text,
+        // not every mod; the arrows do not move mods).
+        let typing = self.panel_drawn() == Some(Panel::Modules)
+            && self.panels.as_ref().is_some_and(|p| p.modules.typing);
+        let action = if typing && n != 1 {
+            Action::None
+        } else {
+            self.key_with(&mut Io::of(ctx), &g, n)
+        };
         // The settings' key binding widgets read `Keyboard.getEventKey`
         // when they draw; Escape closes the editor instead.
         if let (true, Some(p), Some(ps)) = (n != 1, self.panel_drawn(), self.panels.as_mut()) {

@@ -6,9 +6,10 @@ use super::element::{Bounds, ButtonElement, ElemCtx, Element, FontId, Scroll, Sc
 use super::place::ModulePlaceGui;
 use super::{Panel, Request};
 use crate::cb::mods::{
-    ARMOR_STATUS, BLOCK_OVERLAY, BOSS_BAR, CHAT, COOLDOWNS, CROSSHAIR, DIRECTION_HUD,
-    ENCHANTMENT_GLINT, HIT_COLOR, MINIMAP, NAMETAG, NOTIFICATIONS, PACK_TWEAKS, PLAYER_LIST,
-    POTION_EFFECTS, SCOREBOARD,
+    ARMOR_STATUS, AUTO_TEXT, BLOCK_OVERLAY, BOSS_BAR, CHAT, COMBO_COUNTER, COOLDOWNS, CROSSHAIR,
+    DIRECTION_HUD, ENCHANTMENT_GLINT, HIT_COLOR, HIT_FIX, HITBOX, MINIFEAST, MINIMAP, NAMETAG,
+    NICK_HIDER, NOTIFICATIONS, PACK_TWEAKS, PING, PLAYER_LIST, POTION_COUNTER, POTION_EFFECTS,
+    REACH_DISPLAY, SCOREBOARD, SERVER_ADDRESS, SPRINT_RESET_COUNTER, TOGGLE_SPRINT,
 };
 use crate::cb::module::{Module, Preview};
 use crate::cb::setting::{SettingType, Value};
@@ -34,12 +35,94 @@ fn on_off_color(on: bool) -> u32 {
     if on { jc(-5756117) } else { jc(-13916106) }
 }
 
+/// The tabs of the filter bar over the grid, as the newer CheatBreaker
+/// menu shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    All,
+    Hud,
+    Combat,
+    Server,
+    Misc,
+}
+
+impl Category {
+    pub const TABS: [Category; 5] = [
+        Category::All,
+        Category::Hud,
+        Category::Combat,
+        Category::Server,
+        Category::Misc,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Category::All => "ALL",
+            Category::Hud => "HUD",
+            Category::Combat => "COMBAT",
+            Category::Server => "SERVER",
+            Category::Misc => "MISC",
+        }
+    }
+
+    /// The tab a mod sits under: PvP helpers under Combat, mods about the
+    /// server or other players under Server, the rest of the mods drawn
+    /// on the HUD under HUD, and everything else under Misc.
+    pub fn of(m: &Module) -> Category {
+        match m.name {
+            TOGGLE_SPRINT | COOLDOWNS | HIT_COLOR | HIT_FIX | HITBOX | COMBO_COUNTER
+            | SPRINT_RESET_COUNTER | REACH_DISPLAY | POTION_COUNTER | CROSSHAIR => Category::Combat,
+            SERVER_ADDRESS | PING | NAMETAG | NICK_HIDER | AUTO_TEXT | MINIFEAST => {
+                Category::Server
+            }
+            _ if m.default_anchor.is_some() => Category::Hud,
+            _ => Category::Misc,
+        }
+    }
+
+    fn holds(self, m: &Module) -> bool {
+        self == Category::All || Category::of(m) == self
+    }
+}
+
+/// Whether a mod passes the tab and the search text (any case, anywhere in
+/// the name; spaces in either are ignored, so "togglesprint" and "toggle
+/// sprint" both find ToggleSprint).
+pub fn matches(m: &Module, tab: Category, search: &str) -> bool {
+    let squash = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    tab.holds(m) && squash(m.name).contains(&squash(search))
+}
+
+/// The height of the filter bar, in units, above the grid.
+const BAR: i32 = 20;
+/// `Keyboard.KEY_BACK` / `KEY_RETURN`.
+const KEY_BACK: i32 = 14;
+const KEY_RETURN: i32 = 28;
+const KEY_A: i32 = 30;
+const SEARCH_MAX: usize = 32;
+
 /// `ModulePreviewContainer`.
 pub struct ModulePreviewContainer {
     pub b: Bounds,
     pub scroll: Scroll,
     /// `moduleList`.
     elements: Vec<ModulePreviewElement>,
+    /// The tab chosen over the grid.
+    pub tab: Category,
+    /// What is typed in the search field.
+    pub search: String,
+    /// The search field takes the keys.
+    pub typing: bool,
+    /// Ctrl+A selected the whole search: the next key replaces it.
+    pub all_selected: bool,
+    /// The tabs' and the field's boxes, as last drawn.
+    tab_boxes: Vec<(Category, Bounds)>,
+    field: Bounds,
 }
 
 impl ModulePreviewContainer {
@@ -52,6 +135,12 @@ impl ModulePreviewContainer {
             b,
             scroll: Scroll::new(x, y),
             elements: Vec::new(),
+            tab: Category::All,
+            search: String::new(),
+            typing: false,
+            all_selected: false,
+            tab_boxes: Vec::new(),
+            field: Bounds::new(scale),
         }
     }
 
@@ -69,6 +158,160 @@ impl ModulePreviewContainer {
     /// The mods the cells show, in order.
     pub fn modules(&self) -> impl Iterator<Item = usize> + '_ {
         self.elements.iter().map(|e| e.module)
+    }
+
+    /// The cells the tab and the search leave, by index into the cells.
+    fn shown(&self, cb: &Cb) -> Vec<usize> {
+        (0..self.elements.len())
+            .filter(|&i| matches(&cb.modules[self.elements[i].module], self.tab, &self.search))
+            .collect()
+    }
+
+    /// Back to the top of the grid after the filter changed.
+    fn to_top(&mut self) {
+        self.scroll.scroll_amount = 0;
+        self.scroll.start_position = 0.0;
+    }
+
+    /// Types `c` / `key` into the search field (`ctrl`: a Ctrl key is
+    /// down); true when it took the key.
+    pub fn type_key(&mut self, c: char, key: i32, ctrl: bool) -> bool {
+        if !self.typing {
+            return false;
+        }
+        if ctrl && key == KEY_A {
+            self.all_selected = !self.search.is_empty();
+            return true;
+        }
+        let printable = !ctrl && !c.is_control() && c != '\0';
+        match key {
+            KEY_BACK if self.all_selected || ctrl => self.search.clear(),
+            KEY_BACK => {
+                self.search.pop();
+            }
+            KEY_RETURN => self.typing = false,
+            _ if printable => {
+                if self.all_selected {
+                    self.search.clear();
+                }
+                if self.search.chars().count() < SEARCH_MAX {
+                    self.search.push(c);
+                }
+            }
+            // Ctrl, Shift and the other keys with no character leave the
+            // selection as it is.
+            _ => return false,
+        }
+        self.all_selected = false;
+        self.to_top();
+        true
+    }
+
+    /// The tabs and the search field, fixed over the scrolled grid.
+    fn draw_bar(&mut self, l: &mut DrawList, cx: &mut ElemCtx, mouse_x: i32, mouse_y: i32) {
+        use theme::*;
+        let dark = cx.dark();
+        let fonts = cx.ctx.fonts;
+        let font = &fonts.ubuntu_medium_14;
+        let Bounds { x, y, width: w, .. } = self.b;
+        let scale = self.b.scale;
+        // Covers the cells scrolled up under the bar.
+        l.rect(
+            x as f32,
+            y as f32,
+            (x + w - 9) as f32,
+            (y + BAR + 2) as f32,
+            pick(dark, DARK_BACKGROUND_4, LIGHT_BACKGROUND_4),
+        );
+        let row = pick(dark, 0xFF1F_1F1F, 0xFFE4_E4E4);
+        l.rect(
+            (x + 4) as f32,
+            (y + 4) as f32,
+            (x + w - 10) as f32,
+            (y + BAR) as f32,
+            row,
+        );
+        let text = pick(dark, DARK_TEXT_5, LIGHT_TEXT_5);
+        let dull = pick(dark, DARK_TEXT_6, LIGHT_TEXT_6);
+        let mut tx = x + 6;
+        self.tab_boxes.clear();
+        for tab in Category::TABS {
+            let label = tab.label();
+            let tw = font.string_width(label) + 10;
+            let mut b = Bounds::new(scale);
+            b.set_dimensions(tx, y + 6, tw, BAR - 8);
+            let hover = b.contains(mouse_x, mouse_y) && cx.in_editor;
+            let fill = if tab == self.tab {
+                pick(dark, DARK_ENABLED_BACKGROUND, LIGHT_ENABLED_BACKGROUND)
+            } else if hover {
+                pick(dark, 0xFF3A_3A3A, 0xFFCC_CCCC)
+            } else {
+                pick(dark, 0xFF2A_2A2A, 0xFFD8_D8D8)
+            };
+            l.rect(
+                tx as f32,
+                (y + 6) as f32,
+                (tx + tw) as f32,
+                (y + BAR - 2) as f32,
+                fill,
+            );
+            let color = if tab == self.tab { WHITE } else { text };
+            font.draw(l, label, (tx + 5) as f32, (y + 8) as f32, color);
+            self.tab_boxes.push((tab, b));
+            tx += tw + 3;
+        }
+        // The search field fills the rest of the row.
+        let fx = tx + 3;
+        let fw = (x + w - 12) - fx;
+        self.field = Bounds::new(scale);
+        self.field.set_dimensions(fx, y + 6, fw.max(20), BAR - 8);
+        let border = if self.typing {
+            pick(dark, DARK_ENABLED_BACKGROUND, LIGHT_ENABLED_BACKGROUND)
+        } else {
+            pick(dark, 0xFF3A_3A3A, 0xFFBB_BBBB)
+        };
+        let (fx2, fy, fy2) = (fx + fw, y + 6, y + BAR - 2);
+        l.rect(fx as f32, fy as f32, fx2 as f32, fy2 as f32, border);
+        l.rect(
+            (fx + 1) as f32,
+            (fy + 1) as f32,
+            (fx2 - 1) as f32,
+            (fy2 - 1) as f32,
+            pick(dark, 0xFF12_1212, 0xFFFF_FFFF),
+        );
+        let caret = self.typing && (cx.ctx.now / 500) % 2 == 0;
+        if self.search.is_empty() && !self.typing {
+            font.draw(l, "Search mods...", (fx + 4) as f32, (y + 8) as f32, dull);
+        } else {
+            // Keep the end of a long search in view.
+            let mut shown: &str = &self.search;
+            while font.string_width(shown) > fw - 12 && !shown.is_empty() {
+                let next = shown.char_indices().nth(1).map_or(shown.len(), |(i, _)| i);
+                shown = &shown[next..];
+            }
+            if self.all_selected {
+                // The selection highlight behind the whole text.
+                l.rect(
+                    (fx + 3) as f32,
+                    (y + 8) as f32,
+                    (fx + 5 + font.string_width(shown)) as f32,
+                    (y + BAR - 2) as f32,
+                    0xFF33_66CC,
+                );
+            }
+            let color = if self.all_selected { WHITE } else { text };
+            font.draw(l, shown, (fx + 4) as f32, (y + 8) as f32, color);
+            if caret && !self.all_selected {
+                let cxp = (fx + 4) as f32 + font.string_width(shown) as f32;
+                l.rect(
+                    cxp + 1.0,
+                    (y + 9) as f32,
+                    cxp + 2.0,
+                    (y + BAR - 3) as f32,
+                    text,
+                );
+            }
+        }
     }
 }
 
@@ -137,25 +380,73 @@ impl Element for ModulePreviewContainer {
         );
         let inside = self.is_mouse_inside(cx, mouse_x, mouse_y);
         self.scroll.begin(l, &self.b, inside);
-        let (cells, scroll_height) = layout(self.elements.len(), x, y, compact);
-        for (e, [cx_, cy, cw, ch]) in self.elements.iter_mut().zip(cells) {
+        let shown = self.shown(cx.ctx.cb);
+        let (cells, scroll_height) = layout(shown.len(), x, y + BAR, compact);
+        // The bar covers the top of the grid: no hover on a cell under it.
+        let under_bar = (mouse_y as f32) < (y + BAR + 2) as f32 * self.b.scale;
+        let cell_mouse_y = if under_bar { -10_000 } else { mouse_y };
+        for (&i, [cx_, cy, cw, ch]) in shown.iter().zip(cells) {
+            let e = &mut self.elements[i];
             e.b.y_offset = self.scroll.scroll_amount;
             e.set_dimensions(cx_, cy, cw, ch);
-            e.draw(l, cx, mouse_x, mouse_y, partial);
+            e.draw(l, cx, mouse_x, cell_mouse_y, partial);
         }
-        self.scroll.scroll_height = scroll_height;
+        if shown.is_empty() {
+            use theme::*;
+            let font = &cx.ctx.fonts.ubuntu_medium_16;
+            let text = pick(cx.dark(), DARK_TEXT_2, LIGHT_TEXT_2);
+            font.draw_centered(
+                l,
+                "NO MODS FOUND",
+                (x + w / 2) as f32,
+                (y + BAR + 20) as f32,
+                text,
+            );
+        }
+        self.scroll.scroll_height = scroll_height + BAR;
+        // The bar stays put while the grid scrolls.
+        l.push();
+        l.translate(0.0, -self.scroll.scroll_amount as f32, 0.0);
+        self.draw_bar(l, cx, mouse_x, mouse_y);
+        l.pop();
         let down = cx.ctx.mouse_down[0];
         self.scroll.end(l, &self.b, mouse_x, mouse_y, down);
     }
 
     fn mouse_click(&mut self, cx: &mut ElemCtx, mouse_x: i32, mouse_y: i32, button: i32) {
         self.scroll.mouse_click(&self.b, mouse_x, mouse_y, button);
-        for e in &mut self.elements {
+        let in_field = cx.in_editor && self.field.contains(mouse_x, mouse_y);
+        if in_field && button == 1 {
+            // Right click clears the search, as in CheatBreaker's fields.
+            self.search.clear();
+            self.to_top();
+        }
+        self.typing = in_field;
+        self.all_selected = false;
+        if (mouse_y as f32) < (self.b.y + BAR + 2) as f32 * self.b.scale {
+            let tab = self
+                .tab_boxes
+                .iter()
+                .find(|(_, b)| cx.in_editor && b.contains(mouse_x, mouse_y))
+                .map(|&(t, _)| t);
+            if let Some(tab) = tab {
+                cx.ctx.play(PRESS);
+                self.tab = tab;
+                self.to_top();
+            }
+            return;
+        }
+        for i in self.shown(cx.ctx.cb) {
+            let e = &mut self.elements[i];
             if !e.is_mouse_inside(cx, mouse_x, mouse_y) {
                 continue;
             }
             e.mouse_click(cx, mouse_x, mouse_y, button);
         }
+    }
+
+    fn key_typed(&mut self, cx: &mut ElemCtx, c: char, key: i32) {
+        self.type_key(c, key, cx.ctx.ctrl);
     }
 
     fn on_scroll(&mut self, n: i32) {
@@ -815,6 +1106,73 @@ mod tests {
         m.push(Setting::new("Color Amount", 3.0f32));
         m.push(Setting::new("Shadow color", 7));
         m
+    }
+
+    #[test]
+    fn the_search_ignores_case_and_spaces() {
+        let m = Module::new(TOGGLE_SPRINT);
+        assert!(matches(&m, Category::All, ""));
+        assert!(matches(&m, Category::All, "sprint"));
+        assert!(matches(&m, Category::All, "Toggle Sprint"));
+        assert!(!matches(&m, Category::All, "coords"));
+        assert!(matches(&m, Category::Combat, "tog"));
+        assert!(!matches(&m, Category::Hud, "tog"));
+    }
+
+    #[test]
+    fn every_mod_has_one_tab_and_all_shows_them() {
+        let cb = cb();
+        for m in &cb.modules {
+            let tabs = Category::TABS[1..].iter().filter(|t| t.holds(m)).count();
+            assert_eq!(tabs, 1, "{}", m.name);
+            assert!(Category::All.holds(m));
+        }
+    }
+
+    #[test]
+    fn the_search_shrinks_the_grid() {
+        let cb = cb();
+        let mut c = ModulePreviewContainer::new(1.0, 0, 0, 370, 300);
+        c.load(&cb);
+        let all = c.shown(&cb).len();
+        c.typing = true;
+        for ch in "coord".chars() {
+            assert!(c.type_key(ch, 0, false));
+        }
+        let names: Vec<_> = c
+            .shown(&cb)
+            .iter()
+            .map(|&i| cb.modules[c.elements[i].module].name)
+            .collect();
+        assert_eq!(names, ["Coordinates"]);
+        c.type_key('\0', KEY_BACK, false);
+        assert_eq!(c.search, "coor");
+        c.search.clear();
+        c.tab = Category::Combat;
+        assert!(c.shown(&cb).len() < all);
+    }
+
+    #[test]
+    fn ctrl_a_selects_the_search_and_the_next_key_replaces_it() {
+        let mut c = ModulePreviewContainer::new(1.0, 0, 0, 370, 300);
+        // Not focused: the keys go to the editor.
+        assert!(!c.type_key('a', KEY_A, false));
+        c.typing = true;
+        for ch in "fps".chars() {
+            c.type_key(ch, 0, false);
+        }
+        assert!(c.type_key('\u{1}', KEY_A, true));
+        assert!(c.all_selected);
+        assert_eq!(c.search, "fps");
+        c.type_key('k', 37, false);
+        assert_eq!((c.search.as_str(), c.all_selected), ("k", false));
+        c.type_key('e', 18, false);
+        c.type_key('\u{1}', KEY_A, true);
+        c.type_key('\0', KEY_BACK, false);
+        assert_eq!(c.search, "");
+        // Ctrl+A on an empty field selects nothing.
+        c.type_key('\u{1}', KEY_A, true);
+        assert!(!c.all_selected);
     }
 
     #[test]
