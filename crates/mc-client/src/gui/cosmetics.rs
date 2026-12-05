@@ -272,7 +272,7 @@ impl Screen for CosmeticsScreen {
 }
 
 /// The emote wheel (the Emote key, B): the nine emotes round a circle,
-/// the one pointed at named in the middle. A click plays it.
+/// the one pointed at named over it. A click plays it.
 pub struct EmoteWheel {
     view: View,
 }
@@ -283,8 +283,32 @@ impl Default for EmoteWheel {
     }
 }
 
-const RADIUS: f32 = 62.0;
-const ICON: f32 = 30.0;
+/// Where the icons sit, from the middle.
+const RADIUS: f32 = 46.0;
+/// The icons' size.
+const ICON: f32 = 22.0;
+/// The wheel's edge: a translucent dark disc with a thin dark outline.
+const OUTER: f32 = 72.0;
+/// The small ring round the crosshair; pointing inside it picks nothing.
+const INNER: f32 = 15.0;
+
+/// A ring between radii `r1` and `r2` from angle `a0` to `a1` (radians,
+/// clockwise from the top), in one colour.
+fn arc(l: &mut DrawList, c: (f32, f32), r1: f32, r2: f32, a0: f32, a1: f32, rgba: [f32; 4]) {
+    let segs = (((a1 - a0).abs() / std::f32::consts::TAU) * 96.0)
+        .ceil()
+        .max(2.0) as usize;
+    let at = |r: f32, a: f32| [c.0 + a.sin() * r, c.1 - a.cos() * r];
+    for k in 0..segs {
+        let t0 = a0 + (a1 - a0) * k as f32 / segs as f32;
+        let t1 = a0 + (a1 - a0) * (k + 1) as f32 / segs as f32;
+        l.quad(
+            [at(r1, t0), at(r2, t0), at(r2, t1), at(r1, t1)],
+            [[0.0; 2]; 4],
+            [rgba; 4],
+        );
+    }
+}
 
 impl EmoteWheel {
     pub fn new() -> Self {
@@ -309,7 +333,8 @@ impl EmoteWheel {
     fn pointed(&self, mx: i32, my: i32) -> Option<Emote> {
         let (cx, cy) = self.center();
         let (dx, dy) = (mx as f32 - cx, my as f32 - cy);
-        if dx * dx + dy * dy < 24.0 * 24.0 || dx * dx + dy * dy > 110.0 * 110.0 {
+        let d2 = dx * dx + dy * dy;
+        if d2 < INNER * INNER || d2 > (OUTER * 1.6) * (OUTER * 1.6) {
             return None;
         }
         let n = Emote::ALL.len() as f32;
@@ -330,30 +355,42 @@ impl Screen for EmoteWheel {
         let mut l = self.view.list(ctx);
         let (cx, cy) = self.center();
         let pointed = self.pointed(mx, my);
-        // The wheel: a dark disc.
+        // The wheel, as the PvP clients draw it: a translucent dark disc
+        // with a thin outline, and a small ring round the crosshair.
+        const TAU: f32 = std::f32::consts::TAU;
+        let c = (cx, cy);
         l.bind(TextureId::WHITE);
-        l.set_color(0.0, 0.0, 0.0, 0.55);
-        let ring: Vec<[f32; 2]> = (0..48)
-            .map(|k| {
-                let a = k as f32 / 48.0 * std::f32::consts::TAU;
-                [
-                    cx + a.cos() * (RADIUS + 26.0),
-                    cy + a.sin() * (RADIUS + 26.0),
-                ]
-            })
-            .collect();
-        l.polygon(&ring);
+        l.set_color(1.0, 1.0, 1.0, 1.0);
+        arc(&mut l, c, INNER, OUTER, 0.0, TAU, [0.0, 0.0, 0.0, 0.38]);
+        arc(&mut l, c, 0.0, INNER - 1.0, 0.0, TAU, [0.0, 0.0, 0.0, 0.38]);
+        if let Some(i) = pointed.and_then(|p| Emote::ALL.iter().position(|e| *e == p)) {
+            // The slice pointed at, a little lighter.
+            let half = TAU / Emote::ALL.len() as f32 / 2.0;
+            let a = i as f32 / Emote::ALL.len() as f32 * TAU;
+            arc(
+                &mut l,
+                c,
+                INNER,
+                OUTER - 1.0,
+                a - half,
+                a + half,
+                [1.0, 1.0, 1.0, 0.14],
+            );
+        }
+        let line = [0.0, 0.0, 0.0, 0.85];
+        arc(&mut l, c, OUTER - 1.0, OUTER, 0.0, TAU, line);
+        arc(&mut l, c, INNER - 1.0, INNER, 0.0, TAU, line);
         for (i, e) in Emote::ALL.into_iter().enumerate() {
             let (x, y) = self.slot(i);
             let on = pointed == Some(e);
             let size = if on { ICON + 6.0 } else { ICON };
-            if on {
-                let half = size / 2.0 + 2.0;
-                l.rect(x - half, y - half, x + half, y + half, 0xCCE3_241F);
-            }
             let tex = ctx.texture(e.icon());
             l.bind(tex);
-            l.set_color(1.0, 1.0, 1.0, 1.0);
+            if on {
+                l.set_color(1.0, 1.0, 1.0, 1.0);
+            } else {
+                l.set_color(0.85, 0.85, 0.85, 0.9);
+            }
             l.textured(
                 x - size / 2.0,
                 y - size / 2.0,
@@ -365,10 +402,17 @@ impl Screen for EmoteWheel {
                 1.0,
             );
         }
-        let label = pointed.map_or("Emotes", Emote::name);
-        ctx.fonts
-            .vanilla
-            .draw_centered(&mut l, label, cx as i32, cy as i32 - 4, 0xFFFFFF);
+        l.set_color(1.0, 1.0, 1.0, 1.0);
+        // The name sits over the wheel, leaving the crosshair clear.
+        if let Some(e) = pointed {
+            ctx.fonts.vanilla.draw_centered(
+                &mut l,
+                e.name(),
+                cx as i32,
+                (cy - OUTER) as i32 - 14,
+                0xFFFFFF,
+            );
+        }
         super::cb_menu::merge(&mut ui.list, l);
     }
 

@@ -133,14 +133,14 @@ fn build_sheet(font: &fontdue::Font, size: f32, style: Style) -> (Sheet, i32) {
         cd.stored_y = y;
         font_height = font_height.max(cd.height);
         if visible {
-            glyphs.push((c, x + 2, y + baseline));
+            glyphs.push((c, x + 2, y + baseline, (x, y, cd.width, cd.height)));
         }
         x += cd.width;
     }
     let height = (y + row_h + 1).max(1) as u32;
     let mut alpha = vec![0u8; (SHEET * height) as usize];
     let shear = if italic { 0.2 } else { 0.0 };
-    for (c, ox, base) in glyphs {
+    for (c, ox, base, (cx, cy, cw, ch)) in glyphs {
         let (m, bitmap) = font.rasterize(c, size);
         let left = ox + m.xmin;
         let top = base - m.ymin - m.height as i32;
@@ -155,7 +155,11 @@ fn build_sheet(font: &fontdue::Font, size: f32, style: Style) -> (Sheet, i32) {
                 for e in 0..=embolden {
                     let px = left + gx + dx + e;
                     let py = top + gy;
-                    if px >= 0 && py >= 0 && (px as u32) < SHEET && (py as u32) < height {
+                    // Only inside the glyph's own cell: a glyph taller than
+                    // the font (an accented capital) would otherwise leave
+                    // dots at the bottom of the cell above it.
+                    let inside = px >= cx && px < cx + cw && py >= cy && py < cy + ch;
+                    if inside && (px as u32) < SHEET && (py as u32) < height {
                         let p = &mut alpha[(py as u32 * SHEET + px as u32) as usize];
                         *p = (*p).max(a);
                     }
