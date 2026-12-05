@@ -12,6 +12,7 @@ pub mod anchor;
 pub mod config;
 pub mod cosmetics;
 pub mod cosmetics_sync;
+pub mod whitelist;
 pub mod crosshair;
 pub mod glint;
 pub mod global;
@@ -24,7 +25,6 @@ pub mod pack_tweaks;
 pub mod particles;
 pub mod perspective;
 pub mod setting;
-pub mod whitelist;
 
 use anchor::GuiAnchor;
 use module::{HIDE_KEYBIND, Module, TEMP_HIDE_KEYBIND, TOGGLE_KEYBIND};

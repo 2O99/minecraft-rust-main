@@ -9,9 +9,9 @@
 //! "Use Real Current Time" puts midnight at sunrise (time 0), six hours
 //! early, here 06:00 is sunrise and noon is noon.
 
-use crate::cb::Cb;
 use crate::cb::module::{ModImpl, Module};
 use crate::cb::setting::{Level, Setting, Settings};
+use crate::cb::Cb;
 
 pub const OVERWORLD_SKY: &str = "Overworld Sky";
 pub const HORIZON_Y_LEVEL: &str = "Horizon Y Level";
@@ -199,10 +199,7 @@ mod tests {
         assert_eq!(s.get(OVERWORLD_SKY).accepted, [DAY, SUNSET, NIGHT]);
         assert_eq!(s.get(HORIZON_Y_LEVEL).value, Value::Int(0));
         assert_eq!(
-            (
-                s.get(HORIZON_Y_LEVEL).min_f(),
-                s.get(HORIZON_Y_LEVEL).max_f()
-            ),
+            (s.get(HORIZON_Y_LEVEL).min_f(), s.get(HORIZON_Y_LEVEL).max_f()),
             (Some(-64.0), Some(256.0))
         );
         assert!(!s.bool(USE_REAL_CURRENT_TIME) && !s.bool(TIME_PASSAGE));
