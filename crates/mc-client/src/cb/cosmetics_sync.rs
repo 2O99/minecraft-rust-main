@@ -81,7 +81,13 @@ impl Shared {
 pub fn key(name: &str) -> String {
     name.to_lowercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
@@ -291,7 +297,10 @@ mod tests {
     fn what_is_shared_survives_the_json() {
         let s = Shared::of(&worn());
         assert_eq!(Shared::from_json(&s.to_json(5)), s);
-        assert_eq!(Shared::from_json(&json!({"cape": "not a cape"})), Shared::default());
+        assert_eq!(
+            Shared::from_json(&json!({"cape": "not a cape"})),
+            Shared::default()
+        );
     }
 
     #[test]

@@ -22,11 +22,7 @@ pub fn publish(on: bool) {
 
 /// `V17HitFixHooks.attackCooldown`: the cooldown a missed click sets.
 pub fn cooldown(vanilla: i32) -> i32 {
-    if ACTIVE.with(|c| c.get()) {
-        0
-    } else {
-        vanilla
-    }
+    if ACTIVE.with(|c| c.get()) { 0 } else { vanilla }
 }
 
 /// `new HitFixModule()`: on by default.

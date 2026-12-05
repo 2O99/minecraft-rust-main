@@ -306,7 +306,10 @@ impl Normalizer {
         let mut means = vec![0.0; n];
         let mut scales = vec![0.0; n];
         for s in samples {
-            for (m, v) in means.iter_mut().zip(raw_features(&s.region, include_center)) {
+            for (m, v) in means
+                .iter_mut()
+                .zip(raw_features(&s.region, include_center))
+            {
                 *m += v;
             }
         }
@@ -316,7 +319,10 @@ impl Normalizer {
             }
         }
         for s in samples {
-            for (i, v) in raw_features(&s.region, include_center).into_iter().enumerate() {
+            for (i, v) in raw_features(&s.region, include_center)
+                .into_iter()
+                .enumerate()
+            {
                 scales[i] += (v - means[i]).powi(2);
             }
         }
@@ -609,9 +615,9 @@ pub fn lines(s: &Settings, p: Option<Prediction>, pos: [f64; 3], yaw: f32) -> St
     let (x, z, confidence, direction) = match p {
         Some(p) => {
             let (dx, dz) = (p.x - pos[0], p.z - pos[2]);
-            let direction = s.bool(SHOW_DIRECTION).then(|| {
-                format!("{} {}m", arrow(dx, dz, yaw), dx.hypot(dz).round() as i64)
-            });
+            let direction = s
+                .bool(SHOW_DIRECTION)
+                .then(|| format!("{} {}m", arrow(dx, dz, yaw), dx.hypot(dz).round() as i64));
             (
                 (p.x.round() as i64).to_string(),
                 (p.z.round() as i64).to_string(),
@@ -760,7 +766,10 @@ mod tests {
         let m = module();
         assert!(!m.default_state);
         let s = &m.settings;
-        assert_eq!(lines(s, None, [0.0; 3], 0.0), "MiniFeast\nX: --\nZ: --\nConfiança: --");
+        assert_eq!(
+            lines(s, None, [0.0; 3], 0.0),
+            "MiniFeast\nX: --\nZ: --\nConfiança: --"
+        );
         let p = Prediction {
             x: 100.4,
             z: -20.6,

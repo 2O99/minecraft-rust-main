@@ -42,7 +42,12 @@ impl List {
                     .collect(),
             ),
             Value::Array(a) => List::Names(a.iter().filter_map(|v| v.as_str()).map(key).collect()),
-            Value::String(s) => List::Names(s.split([',', '\n', ' ']).filter(|s| !s.is_empty()).map(key).collect()),
+            Value::String(s) => List::Names(
+                s.split([',', '\n', ' '])
+                    .filter(|s| !s.is_empty())
+                    .map(key)
+                    .collect(),
+            ),
             _ => List::Names(HashSet::new()),
         }
     }

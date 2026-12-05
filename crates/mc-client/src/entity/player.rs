@@ -2341,8 +2341,16 @@ mod tests {
             p.e.pos_z - z0
         };
         // fly speed 0.05 × moveForward 0.98, doubled by 1.8's sprint.
-        assert!((first_step(false) - 0.049).abs() < 1e-6, "{}", first_step(false));
-        assert!((first_step(true) - 0.098).abs() < 1e-6, "{}", first_step(true));
+        assert!(
+            (first_step(false) - 0.049).abs() < 1e-6,
+            "{}",
+            first_step(false)
+        );
+        assert!(
+            (first_step(true) - 0.098).abs() < 1e-6,
+            "{}",
+            first_step(true)
+        );
     }
 
     #[test]

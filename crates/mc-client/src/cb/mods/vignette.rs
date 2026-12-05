@@ -16,7 +16,8 @@ pub fn module() -> Module {
             .desc("How dark the edges of the screen get."),
     );
     m.set_preview_label("Vignette", 1.0);
-    m.description = "Forces the vignette with a fixed strength, even with Fullbright or Fast graphics.";
+    m.description =
+        "Forces the vignette with a fixed strength, even with Fullbright or Fast graphics.";
     m.creators = vec!["600 Client"];
     m
 }
