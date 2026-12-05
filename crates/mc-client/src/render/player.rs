@@ -784,7 +784,9 @@ fn render_wings(t: &mut Tess, age: f32, sneak: bool, scale: f32) {
     if sneak {
         t.rotate(28.6, 1.0, 0.0, 0.0);
     }
-    let size = 0.15;
+    // Smaller than CheatBreaker's 0.15: a span a little wider than the
+    // shoulders, as carlos asked.
+    let size = 0.12;
     t.scale(size, size, size);
     // RenderDragon draws its wings with face culling: the membrane is a
     // box of no thickness, whose top and bottom (different parts of the
