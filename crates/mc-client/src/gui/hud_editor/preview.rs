@@ -256,7 +256,7 @@ impl ModulePreviewContainer {
                 fill,
             );
             let color = if tab == self.tab { WHITE } else { text };
-            font.draw(l, label, (tx + 5) as f32, (y + 7) as f32, color);
+            font.draw(l, label, (tx + 5) as f32, (y + 8) as f32, color);
             self.tab_boxes.push((tab, b));
             tx += tw + 3;
         }
@@ -281,7 +281,7 @@ impl ModulePreviewContainer {
         );
         let caret = self.typing && (cx.ctx.now / 500) % 2 == 0;
         if self.search.is_empty() && !self.typing {
-            font.draw(l, "Search mods...", (fx + 4) as f32, (y + 7) as f32, dull);
+            font.draw(l, "Search mods...", (fx + 4) as f32, (y + 8) as f32, dull);
         } else {
             // Keep the end of a long search in view.
             let mut shown: &str = &self.search;
@@ -293,21 +293,21 @@ impl ModulePreviewContainer {
                 // The selection highlight behind the whole text.
                 l.rect(
                     (fx + 3) as f32,
-                    (y + 7) as f32,
+                    (y + 8) as f32,
                     (fx + 5 + font.string_width(shown)) as f32,
-                    (y + BAR - 3) as f32,
+                    (y + BAR - 2) as f32,
                     0xFF33_66CC,
                 );
             }
             let color = if self.all_selected { WHITE } else { text };
-            font.draw(l, shown, (fx + 4) as f32, (y + 7) as f32, color);
+            font.draw(l, shown, (fx + 4) as f32, (y + 8) as f32, color);
             if caret && !self.all_selected {
                 let cxp = (fx + 4) as f32 + font.string_width(shown) as f32;
                 l.rect(
                     cxp + 1.0,
-                    (y + 8) as f32,
+                    (y + 9) as f32,
                     cxp + 2.0,
-                    (y + BAR - 4) as f32,
+                    (y + BAR - 3) as f32,
                     text,
                 );
             }
